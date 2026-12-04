@@ -244,5 +244,18 @@ class TestIssues(unittest.TestCase):
         self.assertEqual(skipped, ["other_deep", "other_skim"])
 
 
+    def test_prompt_pack_shows_recent_note_titles_newest_first(self) -> None:
+        pick = self._sample_pick()
+        body = render_pick_issue_body(
+            pick,
+            pick_date=date(2026, 12, 4),
+            profile=self.profile,
+            open_threads=[],
+            recent_note_titles=["Newest Note", "Older Note"],
+        )
+        self.assertIn("What I read recently: Newest Note, Older Note", body)
+        self.assertIn("My open threads: none", body)
+
+
 if __name__ == "__main__":
     unittest.main()

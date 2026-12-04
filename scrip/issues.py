@@ -277,6 +277,21 @@ class GitHubClient:
             )
         return resp.json()
 
+    def add_labels(self, issue_number: int, labels: list[str]) -> list[dict[str, Any]]:
+        """Add labels to an existing issue."""
+        self.ensure_labels(labels)
+        resp = self.session.post(
+            f"{GITHUB_API_BASE}/repos/{self.repo}/issues/{issue_number}/labels",
+            headers=self._headers,
+            json={"labels": labels},
+            timeout=20,
+        )
+        if resp.status_code not in (200, 201):
+            raise GitHubError(
+                f"Failed to label #{issue_number} (HTTP {resp.status_code}): {resp.text[:300]}"
+            )
+        return resp.json()
+
     def close_issue(self, issue_number: int) -> dict[str, Any]:
         """Close an issue."""
         resp = self.session.patch(

@@ -1,8 +1,9 @@
-"""Reflection intake, M5 gap extraction/resolution, edit reconciliation, and slash commands."""
+"""Reflection intake, B11.2 note files, B10.3 splitter, shortcuts, and stubs (F4a)."""
 
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import sys
@@ -15,15 +16,11 @@ from zoneinfo import ZoneInfo
 import yaml
 
 from scrip.config import ProfileConfig, load_profile
-from scrip.gaps import (
-    check_gap_resolutions,
-    handle_gap_slash_command,
-    parse_gap_bullets,
-    reconcile_gaps_for_note,
-)
 from scrip.issues import GitHubClient, parse_issue_metadata
 from scrip.llm import GeminiClient, LLMError, wrap_untrusted_text
 from scrip.store import read_json, write_json_atomic
+
+logger = logging.getLogger(__name__)
 
 _UNDERSTOOD_HEADING_RE = re.compile(
     r"^\s*(?:#{1,6}\s*|\*{2}\s*)?understood(?:\s*\*{2})?\s*:?\s*(?:\*{2})?\s*$",
@@ -41,8 +38,21 @@ _INLINE_GAPS_RE = re.compile(
     r"^\s*(?:\*{2}\s*)?gaps?(?:\s*\*{2})?\s*:\s*(.+)$",
     re.IGNORECASE,
 )
-_SLASH_CMD_RE = re.compile(r"^/(resolve|drop|boost|promote)(?:\s+(.*))?$", re.IGNORECASE)
-_SAFE_ID_RE = re.compile(r"[^A-Za-z0-9._-]+")
+_DEFERRED_SLASH_RE = re.compile(
+    r"^/(?:resolve|drop|boost|promote|unqueue|more|mute|source)(?:\s+.*)?$",
+    re.IGNORECASE,
+)
+_NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
+
+VALID_COMMANDS_REPLY = (
+    "Valid commands:\n"
+    "- `skip` | `later` | `no gaps` (open pick issues only)\n"
+    "- `/resolve t_<n>`, `/drop t_<n>`, `/boost t_<n>`\n"
+    "- `/promote <item_id> [deep]`, `/unqueue <item_id>`\n"
+    "- `/more <topic>`, `/mute <topic>`\n"
+    "- `/source add <https feed url> <india|global> <core|trusted|experimental>`\n"
+    "- `/source drop <source id>`, `/source tier <source id> <core|trusted|experimental>`"
+)
 
 
 @dataclass
@@ -52,32 +62,14 @@ class ParsedReflection:
     used_headings: bool
     understood_empty: bool = False
     no_gaps_explicit: bool = False
-    gaps_pending_extraction: bool = False
-
-
-@dataclass
-class SlashCommand:
-    name: str
-    args: str
 
 
 @dataclass
 class CommentOutcome:
-    action: str  # ignored, slash_cmd, slash_stub, skip, later, note_saved, note_updated
+    action: str  # ignored, command_stub, unknown_command, skip, note_saved, note_updated
     note_path: str | None = None
     confirmation: str | None = None
-    gaps_pending_extraction: bool = False
-
-
-def parse_slash_command(body: str) -> SlashCommand | None:
-    """Detect A1 slash commands (/resolve, /drop, /boost, /promote) as a standalone comment."""
-    stripped = (body or "").strip()
-    if "\n" in stripped:
-        return None
-    match = _SLASH_CMD_RE.match(stripped)
-    if not match:
-        return None
-    return SlashCommand(name=match.group(1).lower(), args=(match.group(2) or "").strip())
+    threads_pending_extraction: bool = False
 
 
 def parse_shortcut(body: str) -> str | None:
@@ -89,12 +81,12 @@ def parse_shortcut(body: str) -> str | None:
 
 
 def strip_trailing_no_gaps(body: str) -> tuple[str, bool]:
-    """A2: if the last non-empty line is 'no gaps', strip it and mark gaps empty."""
+    """If the last non-empty line is 'no gaps', strip it and mark gaps empty."""
     lines = (body or "").rstrip().splitlines()
     if len(lines) < 2:
         return body, False
-    last_non_empty = lines[-1].strip().lower()
-    if " ".join(last_non_empty.split()) == "no gaps":
+    last_non_empty = " ".join(lines[-1].strip().lower().split())
+    if last_non_empty == "no gaps":
         remaining = "\n".join(lines[:-1]).rstrip()
         if remaining.strip():
             return remaining, True
@@ -102,7 +94,7 @@ def strip_trailing_no_gaps(body: str) -> tuple[str, bool]:
 
 
 def parse_headings(body: str) -> ParsedReflection | None:
-    """FR-NOTE-2: parse Understood/Gaps headings (tolerating #, **bold**, and colons)."""
+    """Parse Understood/Gaps headings (tolerating #, **bold**, and colons)."""
     cleaned, trailing_no_gaps = strip_trailing_no_gaps(body)
     lines = cleaned.splitlines()
 
@@ -173,12 +165,12 @@ def split_unstructured_with_llm(
     raw_comment: str,
     llm_client: GeminiClient,
 ) -> ParsedReflection:
-    """FR-NOTE-3: use gemini-3.5-flash-lite to split prose without headings."""
+    """B10.3: use lite model to split prose without headings (R16, R19)."""
     prompt = (
-        "Split the following research reading reflection into two fields:\n"
+        "Split the following finance reading reflection into two fields:\n"
         '- "understood": string summarizing what the reader understood (preserve their wording)\n'
         '- "gaps": array of strings for explicit questions, confusions, or concepts the reader '
-        "did not understand (return [] if there is no gap language).\n\n"
+        "did not understand or wants to explore (return [] if there is no gap language).\n\n"
         f"{wrap_untrusted_text('comment', raw_comment, max_chars=6000)}\n\n"
         'Return JSON only: {"understood": "...", "gaps": ["..."]}'
     )
@@ -191,23 +183,20 @@ def split_unstructured_with_llm(
         used_headings=False,
         understood_empty=False,
         no_gaps_explicit=(len(res["gaps"]) == 0),
-        gaps_pending_extraction=False,
     )
 
 
-def sanitize_paper_id_for_filename(paper_id: str) -> str:
-    """Convert `arxiv:2611.27919` or `doi:10.1000/abc` into a safe filename token."""
-    token = paper_id.strip()
-    for prefix in ("arxiv:", "doi:", "s2:"):
-        if token.lower().startswith(prefix):
-            token = token[len(prefix) :]
-            break
-    safe = _SAFE_ID_RE.sub("_", token).strip("_")
-    return safe or "paper"
+def build_note_slug(title: str, item_id: str) -> str:
+    """B11.2: slug from title (<=40 chars) + '-' + first 6 chars of item_id (no colons)."""
+    base = _NON_ALNUM_RE.sub("-", title.lower()).strip("-")[:40].rstrip("-")
+    if not base:
+        base = "note"
+    id_part = item_id.replace(":", "")[:6]
+    return f"{base}-{id_part}"
 
 
-def find_existing_note(notes_dir: Path, issue_number: int, paper_id: str) -> Path | None:
-    """FR-NOTE-7: locate an existing note keyed by (issue_number, paper_id) for edits."""
+def find_existing_note(notes_dir: Path, issue_number: int, item_id: str) -> Path | None:
+    """Locate an existing note keyed by (issue_number, item_id) for edits or expiry checks."""
     if not notes_dir.exists():
         return None
     for path in sorted(notes_dir.glob("*.md")):
@@ -221,9 +210,33 @@ def find_existing_note(notes_dir: Path, issue_number: int, paper_id: str) -> Pat
             fm = yaml.safe_load(parts[1]) or {}
         except yaml.YAMLError:
             continue
-        if fm.get("issue_number") == issue_number and fm.get("paper_id") == paper_id:
+        if fm.get("issue_number") == issue_number and fm.get("item_id") == item_id:
             return path
     return None
+
+
+def list_recent_note_titles(notes_dir: Path, limit: int = 5) -> list[str]:
+    """R28: return up to `limit` note titles ordered by date_read descending (newest first)."""
+    if not notes_dir.exists():
+        return []
+    records: list[tuple[str, str, str]] = []
+    for path in sorted(notes_dir.glob("*.md")):
+        text = path.read_text(encoding="utf-8")
+        if not text.startswith("---"):
+            continue
+        parts = text.split("---", 2)
+        if len(parts) < 3:
+            continue
+        try:
+            fm = yaml.safe_load(parts[1]) or {}
+        except yaml.YAMLError:
+            continue
+        title = str(fm.get("title") or "").strip()
+        date_read = str(fm.get("date_read") or "").strip()
+        if title:
+            records.append((date_read, path.name, title))
+    records.sort(key=lambda r: (r[0], r[1]), reverse=True)
+    return [r[2] for r in records[:limit]]
 
 
 def render_note_markdown(
@@ -234,27 +247,33 @@ def render_note_markdown(
     gaps_text: str,
     *,
     understood_empty: bool = False,
-    gaps_pending_extraction: bool = False,
-    gaps_created: list[str] | None = None,
-    gaps_addressed: list[str] | None = None,
+    threads_pending_extraction: bool = False,
+    threads_created: list[str] | None = None,
+    threads_addressed: list[str] | None = None,
 ) -> str:
-    """FR-NOTE-5 + PRD 10.5: render YAML front matter + Understood and Gaps verbatim."""
+    """B11.2: exact 15 front-matter keys in order (no rating) + verbatim Understood/Gaps."""
+    source_name = str(meta.get("source_name") or meta.get("source_id") or "")
     front_matter: dict[str, Any] = {
         "title": str(meta.get("title") or ""),
-        "authors": list(meta.get("authors") or []),
-        "paper_id": str(meta.get("paper_id") or ""),
         "url": str(meta.get("url") or ""),
+        "source": source_name,
+        "item_id": str(meta.get("item_id") or ""),
+        "kind": str(meta.get("kind") or ""),
+        "region": str(meta.get("region") or ""),
+        "topics": list(meta.get("topics") or []),
         "date_read": date_read,
         "lane": str(meta.get("lane") or ""),
         "why_picked": str(meta.get("why_picked") or ""),
         "issue_number": issue_number,
-        "gaps_created": list(gaps_created or []),
-        "gaps_addressed": list(gaps_addressed or []),
-        "gaps_pending_extraction": gaps_pending_extraction,
+        "threads_created": list(threads_created or []),
+        "threads_addressed": list(threads_addressed or []),
+        "threads_pending_extraction": threads_pending_extraction,
         "understood_empty": understood_empty,
     }
     fm_yaml = yaml.safe_dump(front_matter, sort_keys=False, allow_unicode=True).strip()
-    understood_body = understood.strip() if understood.strip() else "(no summary written)"
+    understood_body = (
+        "(no summary written)" if understood_empty or not understood.strip() else understood.strip()
+    )
     gaps_body = gaps_text.strip() if gaps_text.strip() else "(none)"
 
     return (
@@ -262,6 +281,18 @@ def render_note_markdown(
         f"## Understood\n\n{understood_body}\n\n"
         f"## Gaps\n\n{gaps_body}\n"
     )
+
+
+def format_confirmation_comment(
+    note_path: str,
+    *,
+    threads_pending_extraction: bool = False,
+) -> str:
+    """B11.3 exact confirmation comment lines (F4a: no thread creation/resolution yet)."""
+    lines = [f"Saved note: {note_path}"]
+    if threads_pending_extraction:
+        lines.append("Thread extraction is pending and will retry on the next daily run.")
+    return "\n".join(lines)
 
 
 def _write_text_atomic(path: Path, content: str) -> None:
@@ -273,117 +304,47 @@ def _write_text_atomic(path: Path, content: str) -> None:
 
 def _upsert_seen(
     seen_path: Path,
-    paper_id: str,
+    *,
+    item_id: str,
     status: str,
     date_str: str,
     lane: str,
+    source_id: str,
+    title: str,
 ) -> None:
-    seen = read_json(seen_path, default=[])
-    if not isinstance(seen, list):
-        seen = []
-    seen = [row for row in seen if row.get("paper_id") != paper_id]
-    seen.append({"paper_id": paper_id, "status": status, "date": date_str, "lane": lane})
+    seen = read_json(seen_path, default={})
+    if not isinstance(seen, dict):
+        seen = {}
+    seen[item_id] = {
+        "status": status,
+        "date": date_str,
+        "lane": lane,
+        "source_id": source_id,
+        "title": title,
+    }
     write_json_atomic(seen_path, seen)
 
 
-def _extract_issue_abstract(issue_body: str) -> str:
-    match = re.search(
-        r"###\s+Abstract\s*\n(.*?)(?=\n###\s+|\Z)",
-        issue_body or "",
-        re.DOTALL | re.IGNORECASE,
-    )
-    if not match:
-        return ""
-    abstract = match.group(1).strip()
-    return "" if abstract == "_No abstract provided._" else abstract
-
-
-def _append_queue(
-    queue_path: Path,
-    meta: dict[str, Any],
-    date_str: str,
-    issue_body: str = "",
-) -> tuple[bool, int]:
-    """Add paper to queue.json with same fields as add_paper.py (including abstract)."""
-    queue = read_json(queue_path, default=[])
-    if not isinstance(queue, list):
-        queue = []
-    paper_id = str(meta.get("paper_id") or "")
-    if any(row.get("paper_id") == paper_id for row in queue):
-        return False, len(queue)
-    abstract = str(meta.get("abstract") or "").strip() or _extract_issue_abstract(issue_body)
-    queue.append(
+def _increment_stat_counter(stats_path: Path, date_str: str, field_name: str) -> None:
+    stats = read_json(stats_path, default={"days": {}})
+    if not isinstance(stats, dict):
+        stats = {"days": {}}
+    days = stats.setdefault("days", {})
+    day = days.setdefault(
+        date_str,
         {
-            "paper_id": paper_id,
-            "title": str(meta.get("title") or ""),
-            "authors": list(meta.get("authors") or []),
-            "abstract": abstract,
-            "url": str(meta.get("url") or ""),
-            "categories": list(meta.get("categories") or []),
-            "citation_count": int(meta.get("citation_count") or 0),
-            "lane": str(meta.get("lane") or ""),
-            "queued_date": date_str,
-        }
-    )
-    write_json_atomic(queue_path, queue)
-    return True, len(queue)
-
-
-def _increment_stat(stats_path: Path, date_str: str, field_name: str) -> None:
-    stats = read_json(stats_path, default=[])
-    if not isinstance(stats, list):
-        stats = []
-    row = next((r for r in stats if r.get("date") == date_str), None)
-    if row is None:
-        row = {
-            "date": date_str,
             "picks": 0,
             "notes": 0,
             "expired": 0,
             "skipped": 0,
-            "lanes": {},
-        }
-        stats.append(row)
-    row[field_name] = int(row.get(field_name, 0)) + 1
+            "by_region": {"india": 0, "global": 0},
+            "by_topic": {},
+            "by_lane": {},
+            "by_kind": {},
+        },
+    )
+    day[field_name] = int(day.get(field_name, 0)) + 1
     write_json_atomic(stats_path, stats)
-
-
-
-def handle_promote_command(
-    args: str,
-    queue: list[dict[str, Any]],
-) -> tuple[bool, str]:
-    """A3: /promote <paper_id> [deep] marks a queued paper for a guaranteed slot."""
-    parts = args.strip().split()
-    target_raw = parts[0] if parts else ""
-    role = "deep" if (len(parts) >= 2 and parts[1].lower() == "deep") else "skim"
-
-    queued_ids = [str(r.get("paper_id")) for r in queue if r.get("paper_id")]
-    queued_str = ", ".join(f"`{pid}`" for pid in queued_ids) if queued_ids else "(queue is empty)"
-
-    target = next(
-        (
-            r
-            for r in queue
-            if str(r.get("paper_id") or "").lower() == target_raw.lower()
-            or str(r.get("paper_id") or "").removeprefix("arxiv:").lower()
-            == target_raw.removeprefix("arxiv:").lower()
-        ),
-        None,
-    )
-    if not target_raw or target is None:
-        return (
-            False,
-            f"Unknown queued paper ID `{target_raw or '(missing)'}`. "
-            f"Currently queued: {queued_str}.",
-        )
-
-    target["promoted"] = True
-    target["promoted_role"] = role
-    return (
-        True,
-        f"Promoted `{target['paper_id']}` as a guaranteed **{role}** pick in the next daily run.",
-    )
 
 
 def handle_issue_comment_event(
@@ -395,7 +356,7 @@ def handle_issue_comment_event(
     llm_client: GeminiClient | None = None,
     now: datetime | None = None,
 ) -> CommentOutcome:
-    """Process a GitHub `issue_comment` event (created or edited) per PRD 8.5, 8.6, and Sec 20."""
+    """Process a GitHub `issue_comment` event (created or edited) per F4a."""
     issue = event.get("issue") or {}
     comment = event.get("comment") or {}
     action = str(event.get("action") or "created")
@@ -413,157 +374,158 @@ def handle_issue_comment_event(
         for lbl in (issue.get("labels") or [])
         if isinstance(lbl, dict)
     }
+    if "scrip" not in labels:
+        return CommentOutcome(action="ignored")
+
     issue_number = int(issue.get("number") or 0)
     issue_state = str(issue.get("state") or "open").lower()
     raw_body = str(comment.get("body") or "")
-    gaps_path = repo_root / "gaps.json"
+    stripped = raw_body.strip()
 
-    # A1: Slash commands accepted on ANY `scout`-labeled issue (open or closed)
-    slash = parse_slash_command(raw_body)
-    if slash is not None and "scout" in labels:
-        if slash.name == "promote":
-            q_path = repo_root / "queue.json"
-            queue = read_json(q_path, default=[])
-            if not isinstance(queue, list):
-                queue = []
-            changed, msg = handle_promote_command(slash.args, queue)
-            if changed:
-                write_json_atomic(q_path, queue)
+    # Slash commands (valid on any scrip issue, open or closed) — R27 stubs + B13.3 unknown
+    if stripped.startswith("/") and "\n" not in stripped:
+        if _DEFERRED_SLASH_RE.match(stripped):
+            msg = "That command is not available yet."
             if gh_client is not None:
                 gh_client.add_comment(issue_number, msg)
-            return CommentOutcome(action="slash_cmd", confirmation=msg)
-
-        gaps = read_json(gaps_path, default=[])
-        if not isinstance(gaps, list):
-            gaps = []
-        changed, msg = handle_gap_slash_command(slash.name, slash.args, gaps)
-        if changed:
-            write_json_atomic(gaps_path, gaps)
+            return CommentOutcome(action="command_stub", confirmation=msg)
         if gh_client is not None:
-            gh_client.add_comment(issue_number, msg)
-        return CommentOutcome(action="slash_cmd", confirmation=msg)
+            gh_client.add_comment(issue_number, VALID_COMMANDS_REPLY)
+        return CommentOutcome(action="unknown_command", confirmation=VALID_COMMANDS_REPLY)
 
-    # Note saving / pick shortcuts restricted to OPEN issues labeled `pick`
-    if issue_state != "open" or "pick" not in labels:
+    if "pick" not in labels:
         return CommentOutcome(action="ignored")
 
     meta = parse_issue_metadata(str(issue.get("body") or ""))
-    if not meta or not meta.get("paper_id"):
+    if not meta or not meta.get("item_id"):
+        return CommentOutcome(action="ignored")
+
+    item_id = str(meta["item_id"])
+    notes_dir = repo_root / "notes"
+    existing_note = find_existing_note(notes_dir, issue_number, item_id)
+
+    # Allow edits on already-closed pick issues if the note already exists
+    if issue_state != "open" and not (action == "edited" and existing_note is not None):
         return CommentOutcome(action="ignored")
 
     tz = ZoneInfo(profile.timezone)
     today_str = (now or datetime.now(tz)).date().isoformat()
-    paper_id = str(meta["paper_id"])
     lane = str(meta.get("lane") or "")
+    source_id = str(meta.get("source_id") or "")
+    title = str(meta.get("title") or "")
     seen_path = repo_root / "seen.json"
-    queue_path = repo_root / "queue.json"
     stats_path = repo_root / "stats.json"
-    notes_dir = repo_root / "notes"
 
     shortcut = parse_shortcut(raw_body)
+    if shortcut == "later":
+        msg = "That command is not available yet."
+        if gh_client is not None:
+            gh_client.add_comment(issue_number, msg)
+        return CommentOutcome(action="command_stub", confirmation=msg)
+
     if shortcut == "skip":
-        _upsert_seen(seen_path, paper_id, "skipped", today_str, lane)
-        _increment_stat(stats_path, today_str, "skipped")
-        msg = f"Skipped `{paper_id}` (recorded in `seen.json`, 60-day cooldown)."
+        if issue_state != "open":
+            return CommentOutcome(action="ignored")
+        _upsert_seen(
+            seen_path,
+            item_id=item_id,
+            status="skipped",
+            date_str=today_str,
+            lane=lane,
+            source_id=source_id,
+            title=title,
+        )
+        _increment_stat_counter(stats_path, today_str, "skipped")
+        msg = f"Skipped `{item_id}`."
         if gh_client is not None:
             gh_client.add_comment(issue_number, msg)
             gh_client.close_issue(issue_number)
         return CommentOutcome(action="skip", confirmation=msg)
 
-    if shortcut == "later":
-        added, q_len = _append_queue(
-            queue_path, meta, today_str, issue_body=str(issue.get("body") or "")
-        )
-        warn = " Queue is at 50+ items — review older entries soon." if q_len >= 50 else ""
-        msg = (
-            f"Saved `{paper_id}` to `queue.json` (total queued: {q_len}).{warn}"
-            if added
-            else f"`{paper_id}` is already in `queue.json` (total queued: {q_len})."
-        )
-        if gh_client is not None:
-            gh_client.add_labels(issue_number, ["queued"])
-            gh_client.add_comment(issue_number, msg)
-            gh_client.close_issue(issue_number)
-        return CommentOutcome(action="later", confirmation=msg)
-
-    existing_note = find_existing_note(notes_dir, issue_number, paper_id)
-    is_update = existing_note is not None or action == "edited"
+    is_update = existing_note is not None
     if existing_note is not None:
         note_path = existing_note
     else:
-        safe_id = sanitize_paper_id_for_filename(paper_id)
-        note_path = notes_dir / f"{today_str}-{safe_id}.md"
+        slug = build_note_slug(title, item_id)
+        note_path = notes_dir / f"{today_str}-{slug}.md"
     rel_note_path = note_path.relative_to(repo_root).as_posix()
 
-    # A2: standalone "no gaps" (skips resolution check)
     if shortcut == "no gaps":
         content = render_note_markdown(
             meta,
             issue_number=issue_number,
             date_read=today_str,
-            understood="(no summary written)",
+            understood="",
             gaps_text="",
             understood_empty=True,
-            gaps_pending_extraction=False,
+            threads_pending_extraction=False,
         )
         _write_text_atomic(note_path, content)
-        _upsert_seen(seen_path, paper_id, "read", today_str, lane)
-        if not is_update:
-            _increment_stat(stats_path, today_str, "notes")
-        msg = (
-            f"Saved minimal note to `{rel_note_path}` "
-            "(no summary written, 0 new gaps, 0 gaps addressed)."
+        _upsert_seen(
+            seen_path,
+            item_id=item_id,
+            status="read",
+            date_str=today_str,
+            lane=lane,
+            source_id=source_id,
+            title=title,
         )
+        if not is_update:
+            _increment_stat_counter(stats_path, today_str, "notes")
+        msg = format_confirmation_comment(rel_note_path, threads_pending_extraction=False)
         if gh_client is not None:
             gh_client.add_comment(issue_number, msg)
-            gh_client.close_issue(issue_number)
+            if issue_state == "open":
+                gh_client.close_issue(issue_number)
         return CommentOutcome(
             action="note_updated" if is_update else "note_saved",
             note_path=rel_note_path,
             confirmation=msg,
+            threads_pending_extraction=False,
         )
 
-    # FR-NOTE-8: SAVE VERBATIM COMMENT FIRST before any LLM call
+    # Save verbatim text BEFORE any LLM call (FR-NOTE-1)
     parsed = parse_headings(raw_body)
     trailing_cleaned, trailing_no_gaps = strip_trailing_no_gaps(raw_body)
 
     understood_text = ""
     gaps_text = ""
     understood_empty = False
-    gaps_pending = False
-    prose_no_gaps = False
+    pending_extraction = False
 
     if parsed is not None:
         understood_text = parsed.understood
         gaps_text = parsed.gaps_text
         understood_empty = parsed.understood_empty
-        prose_no_gaps = parsed.no_gaps_explicit or not parsed.gaps_text.strip()
-        initial_md = render_note_markdown(
+        # R26: non-empty Gaps text -> threads_pending_extraction: true
+        pending_extraction = bool(gaps_text.strip())
+        md = render_note_markdown(
             meta,
             issue_number=issue_number,
             date_read=today_str,
             understood=understood_text,
             gaps_text=gaps_text,
             understood_empty=understood_empty,
-            gaps_pending_extraction=bool(parse_gap_bullets(gaps_text)),
+            threads_pending_extraction=pending_extraction,
         )
-        _write_text_atomic(note_path, initial_md)
+        _write_text_atomic(note_path, md)
     elif trailing_no_gaps:
         understood_text = trailing_cleaned.strip()
         gaps_text = ""
-        prose_no_gaps = True
-        initial_md = render_note_markdown(
+        pending_extraction = False
+        md = render_note_markdown(
             meta,
             issue_number=issue_number,
             date_read=today_str,
             understood=understood_text,
             gaps_text="",
             understood_empty=False,
-            gaps_pending_extraction=False,
+            threads_pending_extraction=False,
         )
-        _write_text_atomic(note_path, initial_md)
+        _write_text_atomic(note_path, md)
     else:
-        understood_text = raw_body.strip()
+        # Unstructured prose: save verbatim first, then run B10.3 lite splitter
+        understood_text = stripped
         verbatim_md = render_note_markdown(
             meta,
             issue_number=issue_number,
@@ -571,105 +533,63 @@ def handle_issue_comment_event(
             understood=understood_text,
             gaps_text="",
             understood_empty=False,
-            gaps_pending_extraction=True,
+            threads_pending_extraction=False,
         )
         _write_text_atomic(note_path, verbatim_md)
-        gaps_pending = True
+
         if llm_client is not None:
             try:
                 split_res = split_unstructured_with_llm(raw_body, llm_client)
                 understood_text = split_res.understood
                 gaps_text = split_res.gaps_text
                 understood_empty = split_res.understood_empty
-                gaps_pending = False
-                prose_no_gaps = not gaps_text.strip()
-            except LLMError:
-                gaps_pending = True
+                pending_extraction = bool(gaps_text.strip())
+            except LLMError as exc:
+                # Fallback: keep everything as Understood, log fallback
+                logger.warning("comment_splitter_fallback: %s", str(exc)[:160])
+                understood_text = stripped
+                gaps_text = ""
+                pending_extraction = False
+        else:
+            logger.warning("comment_splitter_fallback: no_llm_client")
 
-    # M5: Gap extraction, edit reconciliation, and resolution check
-    gaps = read_json(gaps_path, default=[])
-    if not isinstance(gaps, list):
-        gaps = []
+        final_md = render_note_markdown(
+            meta,
+            issue_number=issue_number,
+            date_read=today_str,
+            understood=understood_text,
+            gaps_text=gaps_text,
+            understood_empty=understood_empty,
+            threads_pending_extraction=pending_extraction,
+        )
+        _write_text_atomic(note_path, final_md)
 
-    note_context = f"{meta.get('title', '')} ({paper_id})"
-    ext_outcome = reconcile_gaps_for_note(
-        gaps,
-        source_note=rel_note_path,
-        gaps_text=gaps_text,
-        note_context=note_context,
-        created_date=today_str,
-        llm_client=llm_client if not gaps_pending else None,
+    _upsert_seen(
+        seen_path,
+        item_id=item_id,
+        status="read",
+        date_str=today_str,
+        lane=lane,
+        source_id=source_id,
+        title=title,
     )
-    if ext_outcome.pending_extraction:
-        gaps_pending = True
-
-    res_outcome = check_gap_resolutions(
-        gaps,
-        understood_text=understood_text,
-        note_path=rel_note_path,
-        understood_empty=understood_empty,
-        llm_client=llm_client,
-    )
-
-    # Save updated gaps.json atomically and rewrite note with final front matter
-    if ext_outcome.created_ids or ext_outcome.dropped_ids or res_outcome.addressed_ids:
-        write_json_atomic(gaps_path, gaps)
-
-    active_note_gap_ids = [
-        str(g["id"])
-        for g in gaps
-        if g.get("source_note") == rel_note_path and g.get("status") != "dropped_by_edit"
-    ]
-    final_md = render_note_markdown(
-        meta,
-        issue_number=issue_number,
-        date_read=today_str,
-        understood=understood_text,
-        gaps_text=gaps_text,
-        understood_empty=understood_empty,
-        gaps_pending_extraction=gaps_pending,
-        gaps_created=active_note_gap_ids,
-        gaps_addressed=res_outcome.addressed_ids,
-    )
-    _write_text_atomic(note_path, final_md)
-
-    _upsert_seen(seen_path, paper_id, "read", today_str, lane)
     if not is_update:
-        _increment_stat(stats_path, today_str, "notes")
+        _increment_stat_counter(stats_path, today_str, "notes")
 
-    verb = "Updated" if is_update else "Saved"
-    notes_extra: list[str] = []
-    if gaps_pending:
-        notes_extra.append(
-            "LLM extraction pending — verbatim text saved with `gaps_pending_extraction: true`."
-        )
-    elif prose_no_gaps and not ext_outcome.created_ids:
-        notes_extra.append("Treated as Understood with no gaps.")
-    if ext_outcome.truncated_count > 0:
-        notes_extra.append(
-            "Capped at 5 new gaps per note "
-            f"({ext_outcome.truncated_count} extra bullet(s) ignored)."
-        )
-    for mid in res_outcome.medium_ids:
-        notes_extra.append(
-            f"Possible resolution of gap `{mid}`. Reply `/resolve {mid}` to confirm."
-        )
-
-    suffix = (" " + " ".join(notes_extra)) if notes_extra else ""
-    msg = (
-        f"{verb} note to `{rel_note_path}` — "
-        f"{len(ext_outcome.created_ids)} new gap(s), "
-        f"{len(res_outcome.addressed_ids)} gap(s) addressed.{suffix}"
+    msg = format_confirmation_comment(
+        rel_note_path,
+        threads_pending_extraction=pending_extraction,
     )
     if gh_client is not None:
         gh_client.add_comment(issue_number, msg)
-        gh_client.close_issue(issue_number)
+        if issue_state == "open":
+            gh_client.close_issue(issue_number)
 
     return CommentOutcome(
         action="note_updated" if is_update else "note_saved",
         note_path=rel_note_path,
         confirmation=msg,
-        gaps_pending_extraction=gaps_pending,
+        threads_pending_extraction=pending_extraction,
     )
 
 

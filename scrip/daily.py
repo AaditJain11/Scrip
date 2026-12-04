@@ -12,12 +12,14 @@ from zoneinfo import ZoneInfo
 
 from scrip.candidates import gather_f2_lanes, prefilter_candidates
 from scrip.config import load_profile, load_sources
+from scrip.expiry import expire_overdue_picks
 from scrip.issues import (
     GitHubClient,
     create_pick_issues_idempotent,
     render_pick_issue_body,
 )
 from scrip.llm import GeminiClient, LLMModelUnavailableError
+from scrip.notes import list_recent_note_titles
 from scrip.ranker import Pick, classify_shortlist, rank_shortlist, select_picks
 from scrip.source_health import report_all_feeds_failed
 from scrip.sources.arxiv import ArxivClient
@@ -119,7 +121,7 @@ def run_daily(
     source_state = read_json(base / "source_state.json", default={})
     threads = read_json(base / "threads.json", default=[])
     open_threads = [t for t in threads if t.get("status") in ("open", "stale")]
-    recent_note_titles: list[str] = []
+    recent_note_titles = list_recent_note_titles(base / "notes", limit=5)
 
     warnings: list[str] = []
 
@@ -144,6 +146,15 @@ def run_daily(
         if not token or not repo:
             raise RuntimeError("GITHUB_TOKEN and GITHUB_REPOSITORY are required for live runs")
         gh = GitHubClient(repo=repo, token=token)
+
+    # Step 4 (R23): Expire overdue unread pick issues before fetching/selecting
+    if not dry_run and gh is not None:
+        exp_res = expire_overdue_picks(
+            profile, gh, today=today_date, repo_root=base, dry_run=False
+        )
+        if exp_res.expired_issues:
+            seen = read_json(base / "seen.json", default={})
+            stats = read_json(base / "stats.json", default={"days": {}})
 
     # Step 7: Fetch feeds + arXiv research lane
     gather = gather_f2_lanes(
