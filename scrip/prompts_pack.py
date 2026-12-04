@@ -44,9 +44,14 @@ def build_chat_prompt_pack(
     threads = open_threads or []
     notes = recent_note_titles or []
 
+    ordered_threads = sorted(
+        threads,
+        key=lambda t: (str(t.get("created") or ""), str(t.get("id") or "")),
+        reverse=True,
+    )[:5]
     threads_str = (
-        ", ".join(f"{t.get('id')}: {t.get('concept')}" for t in threads)
-        if threads
+        ", ".join(f"{t.get('id')}: {t.get('concept')}" for t in ordered_threads)
+        if ordered_threads
         else "none"
     )
     notes_str = ", ".join(notes[:5]) if notes else "none"

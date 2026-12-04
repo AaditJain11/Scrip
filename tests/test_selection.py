@@ -307,5 +307,35 @@ class TestSelection(unittest.TestCase):
         self.assertTrue(any(p.item.lane != "thread" for p in res2.picks))
 
 
+    def test_thread_deep_preference_beats_higher_fresh_score(self) -> None:
+        threads = [
+            {"id": "t_1", "concept": "gilt QT", "type": "detail", "created": "2026-12-01"}
+        ]
+        cands = [
+            _mk("f_top", source_id="s1", kind="analysis", lane="fresh"),
+            _mk("th_deep", source_id="s2", kind="analysis", lane="thread", triggered_by="t_1"),
+            _mk(
+                "f_s",
+                source_id="s3",
+                kind="explainer",
+                lane="fresh",
+                topics=["fixed-income-credit"],
+            ),
+        ]
+        scores = {"f_top": (0.98, ""), "th_deep": (0.72, ""), "f_s": (0.70, "")}
+        res = select_picks(
+            cands,
+            scores,
+            self.profile,
+            topic_need=self.need,
+            region_share_7d=None,
+            today_str="2026-12-04",
+            open_threads=threads,
+        )
+        deep = [p for p in res.picks if p.role == "deep"][0]
+        self.assertEqual(deep.item.item_id, "th_deep")
+        self.assertEqual(deep.why_picked, "Matches your thread t_1 (gilt QT) from 2026-12-01.")
+
+
 if __name__ == "__main__":
     unittest.main()

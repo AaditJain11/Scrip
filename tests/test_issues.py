@@ -257,5 +257,34 @@ class TestIssues(unittest.TestCase):
         self.assertIn("My open threads: none", body)
 
 
+    def test_related_open_threads_cap_3_and_prompt_pack_cap_5_newest_first(self) -> None:
+        open_threads = [
+            {"id": "t_1", "concept": "repo rate", "created": "2026-12-01"},
+            {"id": "t_2", "concept": "bond yields", "created": "2026-12-02"},
+            {"id": "t_3", "concept": "monetary transmission", "created": "2026-12-03"},
+            {"id": "t_4", "concept": "rbi policy", "created": "2026-12-04"},
+            {"id": "t_5", "concept": "fiscal deficit", "created": "2026-12-05"},
+            {"id": "t_6", "concept": "copper prices", "created": "2026-12-06"},
+        ]
+        pick = self._sample_pick(triggered_by="t_1")
+        body = render_pick_issue_body(
+            pick,
+            pick_date=date(2026, 12, 4),
+            profile=self.profile,
+            open_threads=open_threads,
+        )
+        meta = parse_issue_metadata(body)
+        assert meta is not None
+        self.assertEqual(len(meta["thread_ids"]), 3)
+        self.assertEqual(meta["thread_ids"][0], "t_1")
+        self.assertIn("- t_1: repo rate", body)
+        # Prompt pack shows 5 newest threads (t_6..t_2), omitting oldest t_1
+        self.assertIn(
+            "My open threads: t_6: copper prices, t_5: fiscal deficit, "
+            "t_4: rbi policy, t_3: monetary transmission, t_2: bond yields",
+            body,
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

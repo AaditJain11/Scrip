@@ -9,6 +9,7 @@ from typing import Any
 
 import requests
 
+from scrip.bm25 import tokenize
 from scrip.config import ProfileConfig
 from scrip.prompts_pack import build_chat_prompt_pack
 from scrip.ranker import Pick
@@ -79,10 +80,52 @@ def build_issue_labels(pick: Pick) -> list[str]:
     return labels
 
 
+def find_related_open_threads(
+    pick: Pick,
+    open_threads: list[dict[str, Any]] | None,
+    *,
+    limit: int = 3,
+) -> list[dict[str, Any]]:
+    """R32: return up to `limit` (3) open threads related to the pick (triggered_by first)."""
+    threads = open_threads or []
+    if not threads:
+        return []
+    by_id = {str(t.get("id") or ""): t for t in threads}
+    related: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+
+    trig = pick.item.triggered_by
+    if trig and trig in by_id:
+        related.append(by_id[trig])
+        seen_ids.add(trig)
+
+    item_tokens = set(tokenize(f"{pick.item.title} {pick.item.excerpt}"))
+    scored_other: list[tuple[int, str, dict[str, Any]]] = []
+    for th in threads:
+        tid = str(th.get("id") or "")
+        if not tid or tid in seen_ids:
+            continue
+        th_tokens = set(tokenize(str(th.get("concept") or "")))
+        overlap = len(item_tokens & th_tokens)
+        if overlap > 0:
+            scored_other.append((-overlap, tid, th))
+
+    scored_other.sort(key=lambda r: (r[0], r[1]))
+    for _, tid, th in scored_other:
+        if len(related) >= limit:
+            break
+        related.append(th)
+        seen_ids.add(tid)
+
+    return related[:limit]
+
+
 def build_issue_metadata(
     pick: Pick,
     pick_date: date,
     profile: ProfileConfig,
+    *,
+    open_threads: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """B11.1: exact 17 meta JSON keys."""
     it = pick.item
@@ -105,7 +148,11 @@ def build_issue_metadata(
         "role": pick.role,
         "pick_date": pick_date.isoformat(),
         "expires_on": expires_on,
-        "thread_ids": [it.triggered_by] if it.triggered_by else [],
+        "thread_ids": (
+            [str(t["id"]) for t in find_related_open_threads(pick, open_threads, limit=3)]
+            if open_threads
+            else ([it.triggered_by] if it.triggered_by else [])
+        ),
         "why_picked": pick.why_picked,
         "excerpt": it.excerpt,
     }
@@ -162,10 +209,10 @@ def render_pick_issue_body(
 
     lines.append("")
     lines.append("**Related open threads:**")
-    if it.triggered_by:
-        th_map = {str(t.get("id", "")): t for t in threads}
-        concept = str((th_map.get(it.triggered_by) or {}).get("concept", ""))
-        lines.append(f"- {it.triggered_by}: {concept}")
+    related = find_related_open_threads(pick, threads, limit=3)
+    if related:
+        for th in related:
+            lines.append(f"- {th.get('id')}: {th.get('concept', '')}")
     else:
         lines.append("None")
 
@@ -189,7 +236,7 @@ def render_pick_issue_body(
     lines.append("")
     lines.append("_For learning only; not investment advice. Content belongs to its publisher._")
 
-    meta = build_issue_metadata(pick, pick_date, profile)
+    meta = build_issue_metadata(pick, pick_date, profile, open_threads=threads)
     meta_json = json.dumps(meta, ensure_ascii=False, separators=(",", ":"))
     lines.append(f"<!-- scrip:meta {meta_json} -->")
     return "\n".join(lines)

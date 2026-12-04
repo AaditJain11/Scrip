@@ -63,5 +63,26 @@ class TestPrefilter(unittest.TestCase):
         self.assertEqual(sum(1 for it in selected if it.lane == "research"), 12)
 
 
+    def test_thread_lane_allocation_and_kind_bonus(self) -> None:
+        fresh = [_item(f"in{i:02d}", "fresh", "india") for i in range(30)]
+        th_exp = _item("th_explainer", "thread", "india", tier="trusted")
+        th_exp.kind = "explainer"
+        th_exp.triggered_by = "t_1"
+        th_news = _item("th_news", "thread", "india", tier="trusted")
+        th_news.kind = "news"
+        th_news.triggered_by = "t_1"
+        selected, scores = prefilter_candidates(
+            {"fresh": fresh, "research": [], "thread": [th_exp, th_news], "archive": []},
+            self.profile,
+            today_str="2026-12-04",
+            topic_need={"macro-economy": 1.0},
+            thread_scores={"th_explainer": 1.0, "th_news": 1.0},
+            thread_types={"t_1": "prerequisite"},
+        )
+        self.assertIn("th_explainer", [it.item_id for it in selected])
+        # prerequisite prefers explainer -> +0.20 kind_bonus over news
+        self.assertAlmostEqual(scores["th_explainer"] - scores["th_news"], 0.20, places=6)
+
+
 if __name__ == "__main__":
     unittest.main()

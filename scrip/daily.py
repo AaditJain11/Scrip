@@ -185,9 +185,11 @@ def run_daily(
         queue=queue,
         steering=steering,
         today_str=today_str,
+        threads=threads,
         http=http_client,
         arxiv_client=arxiv_client,
         now=ref_now.astimezone(UTC),
+        dry_run=dry_run,
     )
     warnings.extend(gather.warnings)
 
@@ -242,6 +244,8 @@ def run_daily(
         profile,
         today_str=today_str,
         topic_need=topic_need,
+        thread_scores=gather.thread_scores,
+        thread_types=gather.thread_types,
     )
 
     # Step 9: Classify, rank, select
@@ -298,6 +302,7 @@ def run_daily(
             {
                 "date": today_str,
                 "lane_counts": {k: len(v) for k, v in gather.lanes.items()},
+                "threads_searched": gather.thread_debug,
                 "prefilter_count": len(shortlist),
                 "llm_calls": llm.calls_used if llm is not None else 0,
                 "llm_degraded": llm_degraded,
@@ -349,6 +354,18 @@ def run_daily(
     if created_promoted_ids:
         queue = [q for q in queue if str(q.get("item_id", "")) not in created_promoted_ids]
 
+    threads_by_id = {str(t.get("id") or ""): t for t in threads}
+    threads_modified = bool(gather.threads_searched)
+    for pick in created_picks:
+        trig = pick.item.triggered_by
+        if pick.item.lane == "thread" and trig and trig in threads_by_id:
+            pt_list = threads_by_id[trig].setdefault("picks_triggered", [])
+            if pick.item.item_id not in pt_list:
+                pt_list.append(pick.item.item_id)
+                threads_modified = True
+    if threads_modified:
+        write_json_atomic(base / "threads.json", threads)
+
     write_json_atomic(base / "steering.json", steering)
     write_json_atomic(base / "topics.json", updated_cache)
     write_json_atomic(base / "stats.json", stats)
@@ -362,6 +379,7 @@ def run_daily(
         "finished_at": finished_at,
         "sources": gather.source_logs,
         "lane_counts": {k: len(v) for k, v in gather.lanes.items()},
+        "threads_searched": gather.threads_searched,
         "prefilter_count": len(shortlist),
         "llm_calls": llm.calls_used if llm is not None else 0,
         "llm_degraded": llm_degraded,
