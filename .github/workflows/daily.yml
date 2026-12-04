@@ -1,10 +1,9 @@
 name: Scrip Daily Picks
 
 on:
-  # Cron enabled at the end of F4 (R24):
-  # schedule:
-  #   # 07:00 IST = 01:30 UTC
-  #   - cron: "30 1 * * *"
+  schedule:
+    # 07:00 IST = 01:30 UTC
+    - cron: "30 1 * * *"
   workflow_dispatch:
     inputs:
       dry_run:
