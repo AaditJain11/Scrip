@@ -238,5 +238,46 @@ class TestDailyIntegration(unittest.TestCase):
             self.assertEqual(read_json(target), original)
 
 
+    def test_r35_daily_workflow_schedule_runs_live_and_cli_defaults_live(self) -> None:
+        from unittest.mock import patch
+
+        import yaml
+
+        from scrip import daily as daily_mod
+
+        wf_path = Path(__file__).resolve().parent.parent / ".github/workflows/daily.yml"
+        wf = yaml.safe_load(wf_path.read_text(encoding="utf-8"))
+        # YAML 1.1 parses bare `on:` as boolean True
+        triggers = wf.get("on") or wf.get(True)
+        self.assertIsNotNone(triggers)
+        self.assertEqual(triggers["schedule"], [{"cron": "30 1 * * *"}])
+
+        steps = wf["jobs"]["daily"]["steps"]
+        run_step = next(s for s in steps if s.get("name") == "Run Scrip daily pipeline")
+        commit_step = next(s for s in steps if s.get("name") == "Commit run log and state updates")
+
+        # On a schedule event, github.event_name != 'workflow_dispatch' and inputs are absent
+        self.assertIn("github.event_name == 'workflow_dispatch'", run_step["env"]["DRY_RUN"])
+        self.assertIn("inputs.dry_run", run_step["env"]["DRY_RUN"])
+        run_lines = [line.strip() for line in run_step["run"].splitlines()]
+        self.assertIn('if [ "$DRY_RUN" = "true" ]; then', run_lines)
+        self.assertIn("python -m scrip.daily --dry-run", run_lines)
+        self.assertIn("python -m scrip.daily", run_lines)
+        self.assertIn("github.event_name == 'workflow_dispatch'", commit_step["if"])
+        self.assertIn("inputs.dry_run", commit_step["if"])
+
+        # CLI main() defaults dry_run=False when invoked without --dry-run
+        seen_flags: list[bool] = []
+
+        def _fake_run_daily(*, root: str = ".", dry_run: bool = False):
+            seen_flags.append(dry_run)
+            return ({"issue_preview": "", "ok": True}, 0)
+
+        with patch.object(daily_mod, "run_daily", side_effect=_fake_run_daily):
+            self.assertEqual(daily_mod.main([]), 0)
+            self.assertEqual(daily_mod.main(["--dry-run"]), 0)
+        self.assertEqual(seen_flags, [False, True])
+
+
 if __name__ == "__main__":
     unittest.main()

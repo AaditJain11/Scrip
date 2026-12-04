@@ -229,5 +229,179 @@ class TestLanes(unittest.TestCase):
         self.assertEqual(len(selected), 40)
 
 
+    def test_r34_thread_bm25_cleaning_and_concept_requirement(self) -> None:
+        from scrip.bm25 import search_bm25
+
+        today = "2026-12-04"
+        threads = [
+            {
+                "id": "t_1",
+                "concept": "QT and gilt market dynamics",
+                "type": "open_question",
+                "status": "open",
+                "boosted": True,
+                "times_searched": 0,
+                "picks_triggered": [],
+                "created": "2026-12-04",
+                "queries": [
+                    "Bank of England QT gilt demand",
+                    "gilt market QT primer explained",
+                    "how quantitative tightening affects gilts",
+                ],
+            }
+        ]
+        generic_only = Item(
+            item_id="gen_1",
+            url="https://finshots.in/archive/mahanadi-coalfields-ipo-explained",
+            title="The Mahanadi Coalfields IPO Explained",
+            source_id="finshots",
+            published="2026-12-03",
+            excerpt="An explainer and primer on the Indian market and economy.",
+            kind="explainer",
+            region="india",
+            tier="trusted",
+            access="free",
+            source_name="Finshots",
+        )
+        market_only = Item(
+            item_id="gen_2",
+            url="https://finshots.in/archive/apple-smartphone-market",
+            title="How is Apple winning in a shrinking smartphone market?",
+            source_id="finshots",
+            published="2026-12-03",
+            excerpt="Finance and financial guide to smartphone market overview.",
+            kind="explainer",
+            region="india",
+            tier="trusted",
+            access="free",
+            source_name="Finshots",
+        )
+        non_concept_query_only = Item(
+            item_id="non_concept",
+            url="https://bankunderground.co.uk/2026/12/03/housing-demand",
+            title="Bank of England housing demand outlook",
+            source_id="bank-underground",
+            published="2026-12-03",
+            excerpt="Demand for mortgages in England.",
+            kind="explainer",
+            region="global",
+            tier="trusted",
+            access="free",
+            source_name="Bank Underground",
+        )
+        concept_match = Item(
+            item_id="gilt_hit",
+            url="https://bankunderground.co.uk/2026/12/02/uk-gilt-yield-dynamics",
+            title="UK gilt yield dynamics under quantitative tightening",
+            source_id="bank-underground",
+            published="2026-12-02",
+            excerpt="How QT affects gilt demand and yield dynamics.",
+            kind="explainer",
+            region="global",
+            tier="trusted",
+            access="free",
+            source_name="Bank Underground",
+        )
+
+        arxiv = MagicMock()
+        arxiv.search_query.return_value = []
+
+        res = build_thread_lane(
+            threads,
+            [generic_only, market_only, non_concept_query_only, concept_match],
+            [],
+            self.profile,
+            self.sources,
+            arxiv,
+            today_str=today,
+            seen={},
+            steering={},
+            dry_run=True,
+        )
+        hit_ids = {it.item_id for it in res.items}
+        self.assertEqual(hit_ids, {"gilt_hit"})
+        self.assertGreater(res.thread_scores["gilt_hit"], 0.0)
+        self.assertNotIn("gen_1", res.thread_scores)
+        self.assertNotIn("gen_2", res.thread_scores)
+        self.assertNotIn("non_concept", res.thread_scores)
+
+        # Stored queries and arXiv queries still contain the original words
+        called_queries = [call.args[0] for call in arxiv.search_query.call_args_list]
+        self.assertEqual(
+            called_queries,
+            [
+                "Bank of England QT gilt demand",
+                "gilt market QT primer explained",
+                "how quantitative tightening affects gilts",
+            ],
+        )
+        self.assertEqual(threads[0]["queries"][1], "gilt market QT primer explained")
+
+        # Shared BM25 function is untouched and still matches generic words
+        shared_hits = search_bm25("gilt market primer explained", [generic_only, market_only])
+        self.assertEqual({h.item_id for h in shared_hits}, {"gen_1", "gen_2"})
+
+    def test_r34_generic_only_concept_falls_back_to_remaining_query_tokens(self) -> None:
+        today = "2026-12-04"
+        threads = [
+            {
+                "id": "t_2",
+                "concept": "Financial market overview and primer",
+                "type": "curiosity",
+                "status": "open",
+                "boosted": False,
+                "times_searched": 0,
+                "picks_triggered": [],
+                "created": "2026-12-04",
+                "queries": [
+                    "sovereign yield curve steepening explained",
+                    "bond auction tail guide",
+                    "duration risk tutorial",
+                ],
+            }
+        ]
+        generic_only = Item(
+            item_id="gen_only",
+            url="https://finshots.in/archive/market-overview-primer",
+            title="Market overview and financial primer explained",
+            source_id="finshots",
+            published="2026-12-03",
+            excerpt="An introduction and guide to the economy.",
+            kind="explainer",
+            region="india",
+            tier="trusted",
+            access="free",
+            source_name="Finshots",
+        )
+        query_match = Item(
+            item_id="curve_hit",
+            url="https://finshots.in/archive/sovereign-yield-curve",
+            title="Sovereign yield curve steepening after bond auction",
+            source_id="finshots",
+            published="2026-12-02",
+            excerpt="Duration risk in long-dated sovereign bonds.",
+            kind="explainer",
+            region="india",
+            tier="trusted",
+            access="free",
+            source_name="Finshots",
+        )
+
+        res = build_thread_lane(
+            threads,
+            [generic_only, query_match],
+            [],
+            self.profile,
+            self.sources,
+            None,
+            today_str=today,
+            seen={},
+            steering={},
+            dry_run=True,
+        )
+        self.assertEqual({it.item_id for it in res.items}, {"curve_hit"})
+        self.assertGreater(res.thread_scores["curve_hit"], 0.0)
+
+
 if __name__ == "__main__":
     unittest.main()

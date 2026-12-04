@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from typing import Any
 
-from scrip.bm25 import search_bm25
+from scrip.bm25 import BM25Hit, search_bm25, tokenize
 from scrip.config import ProfileConfig, SourceConfig
 from scrip.dedup import clean_dedup_exclude
 from scrip.models import Candidate, Item
@@ -207,6 +207,71 @@ class ThreadLaneResult:
     warnings: list[str] = field(default_factory=list)
 
 
+# R34: generic tokens removed ONLY for thread-lane BM25 queries
+THREAD_BM25_STOP_WORDS = frozenset(
+    (
+        "explained",
+        "explainer",
+        "primer",
+        "guide",
+        "introduction",
+        "intro",
+        "overview",
+        "tutorial",
+        "works",
+        "mechanism",
+        "mechanisms",
+        "market",
+        "markets",
+        "finance",
+        "financial",
+        "economy",
+        "economic",
+    )
+)
+
+
+def _search_thread_bm25(
+    concept: str,
+    queries: list[str],
+    corpus: list[Item],
+) -> list[BM25Hit]:
+    """R34: clean thread-lane BM25 query and require a concept-token match."""
+    concept_tokens = [
+        tok for tok in tokenize(concept) if tok not in THREAD_BM25_STOP_WORDS
+    ]
+    all_raw = " ".join([concept, *queries])
+    cleaned_tokens = list(
+        dict.fromkeys(
+            tok for tok in tokenize(all_raw) if tok not in THREAD_BM25_STOP_WORDS
+        )
+    )
+    if not cleaned_tokens or not corpus:
+        return []
+
+    required = set(concept_tokens) if concept_tokens else set(cleaned_tokens)
+    raw_hits = search_bm25(" ".join(cleaned_tokens), corpus)
+    kept: list[BM25Hit] = []
+    for hit in raw_hits:
+        doc: Item = hit.doc
+        body = getattr(doc, "description", "") or getattr(doc, "excerpt", "")
+        doc_toks = set(tokenize(f"{doc.title} {body}"))
+        if doc_toks & required:
+            kept.append(hit)
+    if not kept:
+        return []
+    max_score = max(h.score for h in kept)
+    return [
+        BM25Hit(
+            doc=h.doc,
+            item_id=h.item_id,
+            published=h.published,
+            score=h.score / max_score,
+        )
+        for h in kept
+    ]
+
+
 def build_thread_lane(
     threads: list[dict[str, Any]],
     raw_feed_items: list[Item],
@@ -279,8 +344,7 @@ def build_thread_lane(
         result.thread_types[tid] = th_type
         result.threads_searched.append(tid)
 
-        query_str = " ".join([concept, *queries]).strip()
-        hits = search_bm25(query_str, corpus)[:10]
+        hits = _search_thread_bm25(concept, queries, corpus)[:10]
 
         per_thread_candidates: dict[str, tuple[float, Item]] = {}
         for hit in hits:
