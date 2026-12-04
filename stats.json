@@ -1,1 +1,27 @@
-{"days": {}}
+{
+  "days": {
+    "2026-12-04": {
+      "picks": 3,
+      "notes": 0,
+      "expired": 0,
+      "skipped": 0,
+      "by_region": {
+        "india": 2,
+        "global": 1
+      },
+      "by_topic": {
+        "fixed-income-credit": 1,
+        "equity-markets": 1,
+        "macro-economy": 1
+      },
+      "by_lane": {
+        "fresh": 3
+      },
+      "by_kind": {
+        "research": 1,
+        "news": 1,
+        "analysis": 1
+      }
+    }
+  }
+}

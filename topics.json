@@ -1,1 +1,315 @@
-{}
+{
+  "69ce31b61438": {
+    "kind": "news",
+    "topics": [
+      "equity-markets",
+      "macro-economy"
+    ],
+    "date": "2026-12-04"
+  },
+  "99c1b527d57a": {
+    "kind": "research",
+    "topics": [
+      "fixed-income-credit",
+      "macro-economy"
+    ],
+    "date": "2026-12-04"
+  },
+  "a51e9b0845d4": {
+    "kind": "story",
+    "topics": [
+      "corporate-finance-valuation",
+      "business-stories"
+    ],
+    "date": "2026-12-04"
+  },
+  "arxiv:2612.04902": {
+    "kind": "research",
+    "topics": [
+      "derivatives-risk",
+      "quant-research"
+    ],
+    "date": "2026-12-04"
+  },
+  "arxiv:2612.04972": {
+    "kind": "research",
+    "topics": [
+      "equity-markets",
+      "quant-research"
+    ],
+    "date": "2026-12-04"
+  },
+  "arxiv:2612.05014": {
+    "kind": "research",
+    "topics": [
+      "corporate-finance-valuation",
+      "quant-research"
+    ],
+    "date": "2026-12-04"
+  },
+  "arxiv:2612.05081": {
+    "kind": "research",
+    "topics": [
+      "banking-financial-system",
+      "quant-research"
+    ],
+    "date": "2026-12-04"
+  },
+  "arxiv:2612.05165": {
+    "kind": "research",
+    "topics": [
+      "quant-research"
+    ],
+    "date": "2026-12-04"
+  },
+  "arxiv:2612.05357": {
+    "kind": "research",
+    "topics": [
+      "derivatives-risk",
+      "quant-research"
+    ],
+    "date": "2026-12-04"
+  },
+  "arxiv:2612.05866": {
+    "kind": "research",
+    "topics": [
+      "equity-markets",
+      "quant-research"
+    ],
+    "date": "2026-12-04"
+  },
+  "arxiv:2612.05905": {
+    "kind": "research",
+    "topics": [
+      "derivatives-risk",
+      "quant-research"
+    ],
+    "date": "2026-12-04"
+  },
+  "3f11f5a7dfc4": {
+    "kind": "news",
+    "topics": [
+      "equity-markets",
+      "regulation-policy"
+    ],
+    "date": "2026-12-04"
+  },
+  "arxiv:2612.02996": {
+    "kind": "research",
+    "topics": [
+      "corporate-finance-valuation",
+      "quant-research"
+    ],
+    "date": "2026-12-04"
+  },
+  "arxiv:2612.02999": {
+    "kind": "research",
+    "topics": [
+      "derivatives-risk",
+      "quant-research"
+    ],
+    "date": "2026-12-04"
+  },
+  "arxiv:2612.03106": {
+    "kind": "research",
+    "topics": [
+      "quant-research"
+    ],
+    "date": "2026-12-04"
+  },
+  "arxiv:2612.03609": {
+    "kind": "research",
+    "topics": [
+      "equity-markets",
+      "quant-research"
+    ],
+    "date": "2026-12-04"
+  },
+  "arxiv:2612.03647": {
+    "kind": "analysis",
+    "topics": [
+      "macro-economy",
+      "regulation-policy"
+    ],
+    "date": "2026-12-04"
+  },
+  "arxiv:2612.03801": {
+    "kind": "research",
+    "topics": [
+      "fixed-income-credit",
+      "quant-research"
+    ],
+    "date": "2026-12-04"
+  },
+  "arxiv:2612.03869": {
+    "kind": "research",
+    "topics": [
+      "derivatives-risk",
+      "quant-research"
+    ],
+    "date": "2026-12-04"
+  },
+  "arxiv:2612.03885": {
+    "kind": "research",
+    "topics": [
+      "derivatives-risk",
+      "quant-research"
+    ],
+    "date": "2026-12-04"
+  },
+  "arxiv:2612.03947": {
+    "kind": "research",
+    "topics": [
+      "derivatives-risk",
+      "quant-research"
+    ],
+    "date": "2026-12-04"
+  },
+  "arxiv:2612.04009": {
+    "kind": "research",
+    "topics": [
+      "equity-markets",
+      "quant-research"
+    ],
+    "date": "2026-12-04"
+  },
+  "arxiv:2612.04031": {
+    "kind": "research",
+    "topics": [
+      "commodities-energy",
+      "quant-research"
+    ],
+    "date": "2026-12-04"
+  },
+  "arxiv:2612.04096": {
+    "kind": "research",
+    "topics": [
+      "equity-markets",
+      "quant-research"
+    ],
+    "date": "2026-12-04"
+  },
+  "arxiv:2612.04137": {
+    "kind": "research",
+    "topics": [
+      "equity-markets",
+      "quant-research"
+    ],
+    "date": "2026-12-04"
+  },
+  "c402455e045d": {
+    "kind": "explainer",
+    "topics": [
+      "fintech-payments",
+      "business-stories"
+    ],
+    "date": "2026-12-04"
+  },
+  "fb209bb35d3f": {
+    "kind": "news",
+    "topics": [
+      "equity-markets",
+      "commodities-energy"
+    ],
+    "date": "2026-12-04"
+  },
+  "d9e21fed6ca7": {
+    "kind": "news",
+    "topics": [
+      "macro-economy",
+      "regulation-policy"
+    ],
+    "date": "2026-12-04"
+  },
+  "arxiv:2612.01559": {
+    "kind": "research",
+    "topics": [
+      "equity-markets",
+      "quant-research"
+    ],
+    "date": "2026-12-04"
+  },
+  "arxiv:2612.01659": {
+    "kind": "research",
+    "topics": [
+      "derivatives-risk",
+      "quant-research"
+    ],
+    "date": "2026-12-04"
+  },
+  "arxiv:2612.01811": {
+    "kind": "research",
+    "topics": [
+      "quant-research"
+    ],
+    "date": "2026-12-04"
+  },
+  "arxiv:2612.02021": {
+    "kind": "research",
+    "topics": [
+      "equity-markets",
+      "quant-research"
+    ],
+    "date": "2026-12-04"
+  },
+  "arxiv:2612.02277": {
+    "kind": "research",
+    "topics": [
+      "derivatives-risk",
+      "quant-research"
+    ],
+    "date": "2026-12-04"
+  },
+  "dd47555e9b05": {
+    "kind": "analysis",
+    "topics": [
+      "macro-economy",
+      "regulation-policy"
+    ],
+    "date": "2026-12-04"
+  },
+  "f3aee5bd48d3": {
+    "kind": "news",
+    "topics": [
+      "equity-markets"
+    ],
+    "date": "2026-12-04"
+  },
+  "c151ad4e21b9": {
+    "kind": "explainer",
+    "topics": [
+      "corporate-finance-valuation",
+      "business-stories"
+    ],
+    "date": "2026-12-04"
+  },
+  "d142d54bc8c9": {
+    "kind": "news",
+    "topics": [
+      "equity-markets"
+    ],
+    "date": "2026-12-04"
+  },
+  "1adce80d8740": {
+    "kind": "news",
+    "topics": [
+      "regulation-policy",
+      "business-stories"
+    ],
+    "date": "2026-12-04"
+  },
+  "c0161a1ea0a0": {
+    "kind": "story",
+    "topics": [
+      "business-stories"
+    ],
+    "date": "2026-12-04"
+  },
+  "87d96a0d607b": {
+    "kind": "news",
+    "topics": [
+      "equity-markets"
+    ],
+    "date": "2026-12-04"
+  }
+}

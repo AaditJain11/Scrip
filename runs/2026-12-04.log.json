@@ -1,0 +1,115 @@
+{
+  "date": "2026-12-04",
+  "started_at": "2026-12-04T11:56:08Z",
+  "finished_at": "2026-12-04T11:59:32Z",
+  "sources": [
+    {
+      "id": "aftermarket-report",
+      "status": "ok",
+      "items": 20,
+      "error": null
+    },
+    {
+      "id": "daily-brief",
+      "status": "ok",
+      "items": 14,
+      "error": null
+    },
+    {
+      "id": "varsity",
+      "status": "ok",
+      "items": 15,
+      "error": null
+    },
+    {
+      "id": "z-connect",
+      "status": "ok",
+      "items": 50,
+      "error": null
+    },
+    {
+      "id": "finshots",
+      "status": "ok",
+      "items": 15,
+      "error": null
+    },
+    {
+      "id": "damodaran",
+      "status": "ok",
+      "items": 25,
+      "error": null
+    },
+    {
+      "id": "bank-underground",
+      "status": "ok",
+      "items": 10,
+      "error": null
+    }
+  ],
+  "lane_counts": {
+    "fresh": 14,
+    "research": 30,
+    "thread": 0,
+    "archive": 0
+  },
+  "prefilter_count": 40,
+  "llm_calls": 3,
+  "llm_degraded": false,
+  "picks": [
+    {
+      "item_id": "99c1b527d57a",
+      "role": "deep",
+      "lane": "fresh",
+      "source_id": "bank-underground",
+      "region": "global",
+      "topics": [
+        "fixed-income-credit",
+        "macro-economy"
+      ],
+      "why_picked": "New from Bank Underground (trusted source)."
+    },
+    {
+      "item_id": "69ce31b61438",
+      "role": "skim",
+      "lane": "fresh",
+      "source_id": "aftermarket-report",
+      "region": "india",
+      "topics": [
+        "equity-markets",
+        "macro-economy"
+      ],
+      "why_picked": "New from Aftermarket Report (trusted source). (wildcard)"
+    },
+    {
+      "item_id": "dd47555e9b05",
+      "role": "skim",
+      "lane": "fresh",
+      "source_id": "finshots",
+      "region": "india",
+      "topics": [
+        "macro-economy",
+        "regulation-policy"
+      ],
+      "why_picked": "New from Finshots (trusted source)."
+    }
+  ],
+  "region_share_7d": null,
+  "topic_need": {
+    "macro-economy": 1.0,
+    "central-banking-rates": 1.0,
+    "equity-markets": 1.0,
+    "fixed-income-credit": 1.0,
+    "banking-financial-system": 1.0,
+    "derivatives-risk": 1.0,
+    "corporate-finance-valuation": 1.0,
+    "personal-finance-investing": 1.0,
+    "regulation-policy": 1.0,
+    "commodities-energy": 1.0,
+    "fintech-payments": 1.0,
+    "quant-research": 1.0,
+    "business-stories": 1.0
+  },
+  "warnings": [
+    "rank_fallback: lite_model"
+  ]
+}
