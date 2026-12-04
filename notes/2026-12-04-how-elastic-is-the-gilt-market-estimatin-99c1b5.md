@@ -13,9 +13,10 @@ date_read: '2026-12-04'
 lane: fresh
 why_picked: New from Bank Underground (trusted source).
 issue_number: 1
-threads_created: []
+threads_created:
+- t_1
 threads_addressed: []
-threads_pending_extraction: true
+threads_pending_extraction: false
 understood_empty: false
 ---
 

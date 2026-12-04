@@ -1,1 +1,23 @@
-[]
+[
+  {
+    "id": "t_1",
+    "text": "How does Bank of England QT interact with pension-fund gilt demand?",
+    "raw_bullet": "How does Bank of England QT interact with pension-fund gilt demand?",
+    "concept": "QT and gilt market dynamics",
+    "type": "open_question",
+    "queries": [
+      "Bank of England QT gilt demand",
+      "gilt market QT primer explained",
+      "how quantitative tightening affects gilts"
+    ],
+    "status": "open",
+    "created": "2026-12-04",
+    "source_note": "notes/2026-12-04-how-elastic-is-the-gilt-market-estimatin-99c1b5.md",
+    "times_searched": 0,
+    "picks_triggered": [],
+    "addressed_by": null,
+    "resolution_confidence": null,
+    "stale_since": null,
+    "boosted": false
+  }
+]

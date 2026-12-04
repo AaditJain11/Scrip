@@ -1,7 +1,7 @@
 {
   "date": "2026-12-04",
-  "started_at": "2026-12-04T12:32:48Z",
-  "finished_at": "2026-12-04T12:33:42Z",
+  "started_at": "2026-12-04T12:41:19Z",
+  "finished_at": "2026-12-04T12:42:13Z",
   "sources": [
     {
       "id": "aftermarket-report",
@@ -53,7 +53,7 @@
     "archive": 0
   },
   "prefilter_count": 40,
-  "llm_calls": 2,
+  "llm_calls": 3,
   "llm_degraded": false,
   "picks": [],
   "region_share_7d": 0.3333333333333333,
@@ -73,6 +73,7 @@
     "business-stories": 1.0
   },
   "warnings": [
+    "rank_fallback: lite_model",
     "idempotent_skipped:3"
   ]
 }
