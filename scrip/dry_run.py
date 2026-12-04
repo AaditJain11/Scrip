@@ -170,7 +170,7 @@ def run_source_dry_run(
 def _filter_basic(
     items: list[Item], blocked_domains: list[str], blocked_keywords: list[str]
 ) -> list[Item]:
-    bd = {d.lower().lstrip("www.") for d in blocked_domains}
+    bd = {d.lower().removeprefix("www.") for d in blocked_domains}
     bk = [k.lower() for k in blocked_keywords]
     kept: list[Item] = []
     for it in items:
