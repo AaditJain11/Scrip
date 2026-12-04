@@ -334,3 +334,176 @@ def load_profile(path: str | Path = "profile.yaml") -> ProfileConfig:
         arxiv_categories=arxiv_categories,
         limits=limits,
     )
+
+
+def _is_valid_source_id(val: str) -> bool:
+    return bool(val) and all(c in "abcdefghijklmnopqrstuvwxyz0123456789-" for c in val)
+
+
+@dataclass(frozen=True)
+class ArchiveConfig:
+    enabled: bool
+    type: str
+    url: str | None
+
+
+@dataclass(frozen=True)
+class SourceConfig:
+    id: str
+    name: str
+    homepage: str
+    feed_url: str | None
+    region: str
+    tier: str
+    default_kind: str
+    kind_mode: str
+    access: str
+    topic_hints: list[str]
+    archive: ArchiveConfig
+    enabled: bool
+
+
+_SOURCE_KEYS = frozenset(
+    (
+        "id",
+        "name",
+        "homepage",
+        "feed_url",
+        "region",
+        "tier",
+        "default_kind",
+        "kind_mode",
+        "access",
+        "topic_hints",
+        "archive",
+        "enabled",
+    )
+)
+_ARCHIVE_KEYS = frozenset(("enabled", "type", "url"))
+_VALID_REGIONS = frozenset(("india", "global"))
+_VALID_TIERS = frozenset(("core", "trusted", "experimental"))
+_VALID_KINDS = frozenset(("news", "analysis", "explainer", "research", "story"))
+_VALID_KIND_MODES = frozenset(("fixed", "auto"))
+_VALID_ACCESS = frozenset(("free", "metered", "paywalled", "unknown"))
+_VALID_ARCHIVE_TYPES = frozenset(("sitemap", "archive_page", "none"))
+
+
+def _require_https_url(val: Any, key: str, ctx: str, *, allow_null: bool = False) -> str | None:
+    if val is None and allow_null:
+        return None
+    if not isinstance(val, str) or not val.startswith("https://") or len(val) <= len("https://"):
+        raise ConfigError(f"{ctx}: '{key}' must be an https URL")
+    return val.strip()
+
+
+def load_sources(
+    path: str | Path = "sources.yaml",
+    allowed_topics: list[str] | None = None,
+) -> list[SourceConfig]:
+    """Load and strictly validate sources.yaml per B6.2 and B17 R5."""
+    src_path = Path(path)
+    ctx = str(src_path)
+    if not src_path.exists():
+        raise ConfigError(f"Sources file not found: {src_path}")
+
+    try:
+        raw = yaml.safe_load(src_path.read_text(encoding="utf-8"))
+    except yaml.YAMLError as exc:
+        raise ConfigError(f"Invalid YAML in {src_path}: {exc}") from exc
+
+    if not isinstance(raw, list):
+        raise ConfigError(f"{ctx}: top-level value must be a list")
+
+    seen_ids: set[str] = set()
+    allowed_topic_set = set(allowed_topics) if allowed_topics is not None else None
+    sources: list[SourceConfig] = []
+
+    for idx, entry in enumerate(raw):
+        ectx = f"{ctx}[{idx}]"
+        if not isinstance(entry, dict):
+            raise ConfigError(f"{ectx}: each source must be a mapping")
+        _reject_unknown_keys(entry, _SOURCE_KEYS, ectx)
+        for key in _SOURCE_KEYS:
+            if key not in entry:
+                raise ConfigError(f"{ectx}: missing required key '{key}'")
+
+        sid = _require_non_empty_str(entry, "id", ectx)
+        if not _is_valid_source_id(sid):
+            raise ConfigError(
+                f"{ectx}: 'id' must contain only lowercase letters, digits, and hyphens"
+            )
+        if sid in seen_ids:
+            raise ConfigError(f"{ectx}: duplicate source 'id' '{sid}'")
+        seen_ids.add(sid)
+
+        name = _require_non_empty_str(entry, "name", ectx)
+        homepage = _require_https_url(entry["homepage"], "homepage", ectx)
+        assert homepage is not None
+        feed_url = _require_https_url(entry["feed_url"], "feed_url", ectx, allow_null=True)
+
+        region = _require_non_empty_str(entry, "region", ectx)
+        if region not in _VALID_REGIONS:
+            raise ConfigError(f"{ectx}: invalid 'region' '{region}'")
+
+        tier = _require_non_empty_str(entry, "tier", ectx)
+        if tier not in _VALID_TIERS:
+            raise ConfigError(f"{ectx}: invalid 'tier' '{tier}'")
+
+        default_kind = _require_non_empty_str(entry, "default_kind", ectx)
+        if default_kind not in _VALID_KINDS:
+            raise ConfigError(f"{ectx}: invalid 'default_kind' '{default_kind}'")
+
+        kind_mode = _require_non_empty_str(entry, "kind_mode", ectx)
+        if kind_mode not in _VALID_KIND_MODES:
+            raise ConfigError(f"{ectx}: invalid 'kind_mode' '{kind_mode}'")
+
+        access = _require_non_empty_str(entry, "access", ectx)
+        if access not in _VALID_ACCESS:
+            raise ConfigError(f"{ectx}: invalid 'access' '{access}'")
+
+        topic_hints = _require_str_list(entry, "topic_hints", ectx, allow_empty=True)
+        if allowed_topic_set is not None:
+            for th in topic_hints:
+                if th not in allowed_topic_set:
+                    raise ConfigError(f"{ectx}: unknown topic '{th}' in 'topic_hints'")
+
+        arch_raw = entry["archive"]
+        actx = f"{ectx}.archive"
+        if not isinstance(arch_raw, dict):
+            raise ConfigError(f"{actx}: 'archive' must be a mapping")
+        _reject_unknown_keys(arch_raw, _ARCHIVE_KEYS, actx)
+        for key in _ARCHIVE_KEYS:
+            if key not in arch_raw:
+                raise ConfigError(f"{actx}: missing required key '{key}'")
+        if not isinstance(arch_raw["enabled"], bool):
+            raise ConfigError(f"{actx}: 'enabled' must be a boolean")
+        arch_type = _require_non_empty_str(arch_raw, "type", actx)
+        if arch_type not in _VALID_ARCHIVE_TYPES:
+            raise ConfigError(f"{actx}: invalid 'type' '{arch_type}'")
+        arch_url = _require_https_url(arch_raw["url"], "url", actx, allow_null=True)
+        archive = ArchiveConfig(enabled=arch_raw["enabled"], type=arch_type, url=arch_url)
+
+        enabled = entry["enabled"]
+        if not isinstance(enabled, bool):
+            raise ConfigError(f"{ectx}: 'enabled' must be a boolean")
+        if feed_url is None and enabled:
+            raise ConfigError(f"{ectx}: 'enabled' must be false when 'feed_url' is null")
+
+        sources.append(
+            SourceConfig(
+                id=sid,
+                name=name,
+                homepage=homepage,
+                feed_url=feed_url,
+                region=region,
+                tier=tier,
+                default_kind=default_kind,
+                kind_mode=kind_mode,
+                access=access,
+                topic_hints=topic_hints,
+                archive=archive,
+                enabled=enabled,
+            )
+        )
+
+    return sources

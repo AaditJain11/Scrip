@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Hindi Finance Feed</title>
+    <link>https://hi.example.com</link>
+    <language>hi-in</language>
+    <item>
+      <title>Some Article</title>
+      <link>https://hi.example.com/a1</link>
+      <pubDate>Thu, 03 Dec 2026 09:00:00 GMT</pubDate>
+      <description>Non-English declared language feed.</description>
+    </item>
+  </channel>
+</rss>

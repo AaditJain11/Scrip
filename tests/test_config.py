@@ -10,7 +10,7 @@ from typing import Any
 
 import yaml
 
-from scrip.config import ConfigError, load_profile
+from scrip.config import ConfigError, load_profile, load_sources
 
 REPO_PROFILE = Path(__file__).resolve().parent.parent / "profile.yaml"
 
@@ -157,6 +157,74 @@ class TestConfig(unittest.TestCase):
         data["daily"]["deep_count"] = 0
         with self.assertRaisesRegex(ConfigError, "deep_count"):
             _write_and_load(data)
+
+
+    def test_load_repo_sources_yaml(self) -> None:
+        cfg = load_profile(REPO_PROFILE)
+        sources = load_sources(
+            Path(__file__).resolve().parent.parent / "sources.yaml",
+            allowed_topics=cfg.topics,
+        )
+        self.assertEqual(len(sources), 11)
+        by_id = {s.id: s for s in sources}
+        self.assertEqual(by_id["daily-brief"].feed_url, "https://thedailybrief.zerodha.com/feed")
+        self.assertIsNone(by_id["varsity"].feed_url)
+        self.assertTrue(all(not s.archive.enabled for s in sources))
+
+    def test_source_enabled_with_null_feed_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "sources.yaml"
+            p.write_text(
+                yaml.safe_dump(
+                    [
+                        {
+                            "id": "bad-src",
+                            "name": "Bad",
+                            "homepage": "https://example.com",
+                            "feed_url": None,
+                            "region": "india",
+                            "tier": "core",
+                            "default_kind": "analysis",
+                            "kind_mode": "fixed",
+                            "access": "free",
+                            "topic_hints": [],
+                            "archive": {"enabled": False, "type": "none", "url": None},
+                            "enabled": True,
+                        }
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ConfigError, "enabled"):
+                load_sources(p)
+
+    def test_source_unknown_key_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "sources.yaml"
+            p.write_text(
+                yaml.safe_dump(
+                    [
+                        {
+                            "id": "bad-src",
+                            "name": "Bad",
+                            "homepage": "https://example.com",
+                            "feed_url": "https://example.com/feed",
+                            "region": "india",
+                            "tier": "core",
+                            "default_kind": "analysis",
+                            "kind_mode": "fixed",
+                            "access": "free",
+                            "topic_hints": [],
+                            "archive": {"enabled": False, "type": "none", "url": None},
+                            "enabled": False,
+                            "typo_key": 123,
+                        }
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ConfigError, "typo_key"):
+                load_sources(p)
 
 
 if __name__ == "__main__":

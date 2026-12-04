@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Undated Feed</title>
+    <link>https://undated.example.com</link>
+    <item>
+      <title>Evergreen Primer on Balance Sheets</title>
+      <link>https://undated.example.com/balance-sheets</link>
+      <description>Assets equal liabilities plus equity, explained with Indian corporate examples.</description>
+    </item>
+  </channel>
+</rss>

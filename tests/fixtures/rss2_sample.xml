@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Test Finance RSS</title>
+    <link>https://example.com</link>
+    <language>en-us</language>
+    <item>
+      <title>How RBI Repo Rate Affects Bond Yields</title>
+      <link>http://www.example.com/posts/rbi-repo/?utm_source=rss&amp;b=2&amp;a=1#top</link>
+      <pubDate>Thu, 03 Dec 2026 08:00:00 GMT</pubDate>
+      <description>&lt;p&gt;A clear explainer on &lt;b&gt;monetary transmission&lt;/b&gt; and government bond yields in India.&lt;/p&gt;</description>
+    </item>
+    <item>
+      <title>Podcast Episode: Weekly Market Wrap</title>
+      <link>https://example.com/podcast/ep1</link>
+      <pubDate>Wed, 02 Dec 2026 08:00:00 GMT</pubDate>
+      <description>Audio market wrap.</description>
+      <enclosure url="https://example.com/ep1.mp3" type="audio/mpeg" length="1024" />
+    </item>
+    <item>
+      <title>YouTube Explainer</title>
+      <link>https://www.youtube.com/watch?v=abc123</link>
+      <pubDate>Wed, 02 Dec 2026 08:00:00 GMT</pubDate>
+      <description>Video link that must be dropped.</description>
+    </item>
+  </channel>
+</rss>
