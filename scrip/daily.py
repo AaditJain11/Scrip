@@ -25,6 +25,7 @@ from scrip.source_health import report_all_feeds_failed
 from scrip.sources.arxiv import ArxivClient
 from scrip.sources.http import PoliteHttpClient
 from scrip.store import read_json, write_json_atomic
+from scrip.threads import mark_stale_threads, retry_pending_extractions
 from scrip.topics import (
     clean_expired_steering,
     compute_region_share_7d,
@@ -155,6 +156,25 @@ def run_daily(
         if exp_res.expired_issues:
             seen = read_json(base / "seen.json", default={})
             stats = read_json(base / "stats.json", default={"days": {}})
+
+    # Step 5: Retry pending thread extractions (notes with threads_pending_extraction: true)
+    if not dry_run and llm is not None:
+        retried = retry_pending_extractions(
+            notes_dir=base / "notes",
+            threads_path=base / "threads.json",
+            llm_client=llm,
+            today=today_date,
+        )
+        if retried:
+            threads = read_json(base / "threads.json", default=[])
+
+    # Step 6: Mark open threads older than stale_days as stale
+    if not dry_run:
+        before_stale = json.dumps(threads, sort_keys=True)
+        mark_stale_threads(threads, today_date, stale_days=profile.limits.stale_days)
+        if json.dumps(threads, sort_keys=True) != before_stale:
+            write_json_atomic(base / "threads.json", threads)
+    open_threads = [t for t in threads if t.get("status") in ("open", "stale")]
 
     # Step 7: Fetch feeds + arXiv research lane
     gather = gather_f2_lanes(

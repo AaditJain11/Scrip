@@ -165,12 +165,22 @@ class TestNotes(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             session = MagicMock()
-            session.post.return_value = _mock_llm_resp(
-                {
-                    "understood": "Got how bond supply pushes yields.",
-                    "gaps": ["How does duration risk amplify this?"],
-                }
-            )
+            session.post.side_effect = [
+                _mock_llm_resp(
+                    {
+                        "understood": "Got how bond supply pushes yields.",
+                        "gaps": ["How does duration risk amplify this?"],
+                    }
+                ),
+                _mock_llm_resp(
+                    {
+                        "text": "How duration risk amplifies bond yield moves",
+                        "concept": "duration risk",
+                        "type": "detail",
+                        "queries": ["duration risk", "bond duration explained", "duration yield"],
+                    }
+                ),
+            ]
             llm = GeminiClient(api_key="AQ.test", config=self.profile.llm, session=session)
             ev = _make_event(
                 "Got how bond supply pushes yields, but how does duration risk amplify this?"
@@ -178,11 +188,12 @@ class TestNotes(unittest.TestCase):
             out = handle_issue_comment_event(
                 ev, self.profile, repo_root=root, llm_client=llm, now=self.now
             )
-            self.assertEqual(llm.calls_used, 1)
-            self.assertTrue(out.threads_pending_extraction)
+            self.assertEqual(llm.calls_used, 2)
+            self.assertFalse(out.threads_pending_extraction)
             assert out.note_path is not None
             fm, body = _read_front_matter(root / out.note_path)
-            self.assertTrue(fm["threads_pending_extraction"])
+            self.assertEqual(fm["threads_created"], ["t_1"])
+            self.assertFalse(fm["threads_pending_extraction"])
             self.assertIn("duration risk", body)
             sys_text = session.post.call_args.kwargs["json"]["system_instruction"]["parts"][0][
                 "text"
@@ -257,9 +268,6 @@ class TestNotes(unittest.TestCase):
             gh = MagicMock()
             for cmd in (
                 "later",
-                "/resolve t_1",
-                "/drop t_1",
-                "/boost t_1",
                 "/promote abc123 deep",
                 "/unqueue abc123",
                 "/more equity-markets",

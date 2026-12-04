@@ -1,4 +1,4 @@
-"""Reflection intake, B11.2 note files, B10.3 splitter, shortcuts, and stubs (F4a)."""
+"""Reflection intake, B11.2 notes, B10.3 splitter, thread lifecycle, and commands (F4b)."""
 
 from __future__ import annotations
 
@@ -19,6 +19,12 @@ from scrip.config import ProfileConfig, load_profile
 from scrip.issues import GitHubClient, parse_issue_metadata
 from scrip.llm import GeminiClient, LLMError, wrap_untrusted_text
 from scrip.store import read_json, write_json_atomic
+from scrip.threads import (
+    check_thread_resolutions,
+    handle_thread_slash_command,
+    parse_gap_bullets,
+    reconcile_threads_for_note,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -38,8 +44,9 @@ _INLINE_GAPS_RE = re.compile(
     r"^\s*(?:\*{2}\s*)?gaps?(?:\s*\*{2})?\s*:\s*(.+)$",
     re.IGNORECASE,
 )
+_THREAD_SLASH_RE = re.compile(r"^/(resolve|drop|boost)(?:\s+(.*))?$", re.IGNORECASE)
 _DEFERRED_SLASH_RE = re.compile(
-    r"^/(?:resolve|drop|boost|promote|unqueue|more|mute|source)(?:\s+.*)?$",
+    r"^/(?:promote|unqueue|more|mute|source)(?:\s+.*)?$",
     re.IGNORECASE,
 )
 _NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
@@ -66,7 +73,7 @@ class ParsedReflection:
 
 @dataclass
 class CommentOutcome:
-    action: str  # ignored, command_stub, unknown_command, skip, note_saved, note_updated
+    action: str  # ignored, slash_cmd, command_stub, unknown_command, skip, note_saved, note_updated
     note_path: str | None = None
     confirmation: str | None = None
     threads_pending_extraction: bool = False
@@ -286,10 +293,22 @@ def render_note_markdown(
 def format_confirmation_comment(
     note_path: str,
     *,
+    created_ids: list[str] | None = None,
+    addressed_ids: list[str] | None = None,
+    medium_ids: list[str] | None = None,
+    stale_ids: list[str] | None = None,
     threads_pending_extraction: bool = False,
 ) -> str:
-    """B11.3 exact confirmation comment lines (F4a: no thread creation/resolution yet)."""
+    """B11.3 exact confirmation comment lines (omit lines that do not apply)."""
     lines = [f"Saved note: {note_path}"]
+    if created_ids:
+        lines.append(f"New threads: {len(created_ids)} ({', '.join(created_ids)})")
+    if addressed_ids:
+        lines.append(f"Threads marked addressed: {len(addressed_ids)} ({', '.join(addressed_ids)})")
+    for mid in medium_ids or []:
+        lines.append(f"Possible resolution of {mid}. Reply `/resolve {mid}` to confirm.")
+    if stale_ids:
+        lines.append(f"Stale threads: {', '.join(stale_ids)}. Use `/drop <id>` or `/boost <id>`.")
     if threads_pending_extraction:
         lines.append("Thread extraction is pending and will retry on the next daily run.")
     return "\n".join(lines)
@@ -356,7 +375,7 @@ def handle_issue_comment_event(
     llm_client: GeminiClient | None = None,
     now: datetime | None = None,
 ) -> CommentOutcome:
-    """Process a GitHub `issue_comment` event (created or edited) per F4a."""
+    """Process a GitHub `issue_comment` event (created or edited) per F4a + F4b."""
     issue = event.get("issue") or {}
     comment = event.get("comment") or {}
     action = str(event.get("action") or "created")
@@ -381,14 +400,32 @@ def handle_issue_comment_event(
     issue_state = str(issue.get("state") or "open").lower()
     raw_body = str(comment.get("body") or "")
     stripped = raw_body.strip()
+    threads_path = repo_root / "threads.json"
 
-    # Slash commands (valid on any scrip issue, open or closed) — R27 stubs + B13.3 unknown
+    # Slash commands (valid on any scrip issue, open or closed)
     if stripped.startswith("/") and "\n" not in stripped:
+        m_th = _THREAD_SLASH_RE.match(stripped)
+        if m_th:
+            cmd = m_th.group(1).lower()
+            args = (m_th.group(2) or "").strip()
+            threads = read_json(threads_path, default=[])
+            if not isinstance(threads, list):
+                threads = []
+            changed, msg = handle_thread_slash_command(
+                cmd, args, threads, issue_number=issue_number
+            )
+            if changed:
+                write_json_atomic(threads_path, threads)
+            if gh_client is not None:
+                gh_client.add_comment(issue_number, msg)
+            return CommentOutcome(action="slash_cmd", confirmation=msg)
+
         if _DEFERRED_SLASH_RE.match(stripped):
             msg = "That command is not available yet."
             if gh_client is not None:
                 gh_client.add_comment(issue_number, msg)
             return CommentOutcome(action="command_stub", confirmation=msg)
+
         if gh_client is not None:
             gh_client.add_comment(issue_number, VALID_COMMANDS_REPLY)
         return CommentOutcome(action="unknown_command", confirmation=VALID_COMMANDS_REPLY)
@@ -404,7 +441,6 @@ def handle_issue_comment_event(
     notes_dir = repo_root / "notes"
     existing_note = find_existing_note(notes_dir, issue_number, item_id)
 
-    # Allow edits on already-closed pick issues if the note already exists
     if issue_state != "open" and not (action == "edited" and existing_note is not None):
         return CommentOutcome(action="ignored")
 
@@ -497,23 +533,20 @@ def handle_issue_comment_event(
         understood_text = parsed.understood
         gaps_text = parsed.gaps_text
         understood_empty = parsed.understood_empty
-        # R26: non-empty Gaps text -> threads_pending_extraction: true
-        pending_extraction = bool(gaps_text.strip())
-        md = render_note_markdown(
+        initial_md = render_note_markdown(
             meta,
             issue_number=issue_number,
             date_read=today_str,
             understood=understood_text,
             gaps_text=gaps_text,
             understood_empty=understood_empty,
-            threads_pending_extraction=pending_extraction,
+            threads_pending_extraction=bool(parse_gap_bullets(gaps_text)),
         )
-        _write_text_atomic(note_path, md)
+        _write_text_atomic(note_path, initial_md)
     elif trailing_no_gaps:
         understood_text = trailing_cleaned.strip()
         gaps_text = ""
-        pending_extraction = False
-        md = render_note_markdown(
+        initial_md = render_note_markdown(
             meta,
             issue_number=issue_number,
             date_read=today_str,
@@ -522,9 +555,8 @@ def handle_issue_comment_event(
             understood_empty=False,
             threads_pending_extraction=False,
         )
-        _write_text_atomic(note_path, md)
+        _write_text_atomic(note_path, initial_md)
     else:
-        # Unstructured prose: save verbatim first, then run B10.3 lite splitter
         understood_text = stripped
         verbatim_md = render_note_markdown(
             meta,
@@ -543,26 +575,60 @@ def handle_issue_comment_event(
                 understood_text = split_res.understood
                 gaps_text = split_res.gaps_text
                 understood_empty = split_res.understood_empty
-                pending_extraction = bool(gaps_text.strip())
             except LLMError as exc:
-                # Fallback: keep everything as Understood, log fallback
                 logger.warning("comment_splitter_fallback: %s", str(exc)[:160])
                 understood_text = stripped
                 gaps_text = ""
-                pending_extraction = False
         else:
             logger.warning("comment_splitter_fallback: no_llm_client")
 
-        final_md = render_note_markdown(
-            meta,
-            issue_number=issue_number,
-            date_read=today_str,
-            understood=understood_text,
-            gaps_text=gaps_text,
-            understood_empty=understood_empty,
-            threads_pending_extraction=pending_extraction,
-        )
-        _write_text_atomic(note_path, final_md)
+    # F4b: Thread extraction, edit reconciliation, and resolution check
+    threads = read_json(threads_path, default=[])
+    if not isinstance(threads, list):
+        threads = []
+
+    note_context = f"{title} ({item_id})"
+    ext_outcome = reconcile_threads_for_note(
+        threads,
+        source_note=rel_note_path,
+        gaps_text=gaps_text,
+        note_context=note_context,
+        created_date=today_str,
+        llm_client=llm_client,
+    )
+    if ext_outcome.pending_extraction:
+        pending_extraction = True
+
+    res_outcome = check_thread_resolutions(
+        threads,
+        understood_text=understood_text,
+        note_path=rel_note_path,
+        understood_empty=understood_empty,
+        llm_client=llm_client,
+    )
+
+    if ext_outcome.created_ids or ext_outcome.dropped_ids or res_outcome.addressed_ids:
+        write_json_atomic(threads_path, threads)
+
+    active_note_thread_ids = [
+        str(t["id"])
+        for t in threads
+        if t.get("source_note") == rel_note_path and t.get("status") != "dropped_by_edit"
+    ]
+    stale_ids = [str(t["id"]) for t in threads if t.get("status") == "stale"]
+
+    final_md = render_note_markdown(
+        meta,
+        issue_number=issue_number,
+        date_read=today_str,
+        understood=understood_text,
+        gaps_text=gaps_text,
+        understood_empty=understood_empty,
+        threads_pending_extraction=pending_extraction,
+        threads_created=active_note_thread_ids,
+        threads_addressed=res_outcome.addressed_ids,
+    )
+    _write_text_atomic(note_path, final_md)
 
     _upsert_seen(
         seen_path,
@@ -578,6 +644,10 @@ def handle_issue_comment_event(
 
     msg = format_confirmation_comment(
         rel_note_path,
+        created_ids=ext_outcome.created_ids,
+        addressed_ids=res_outcome.addressed_ids,
+        medium_ids=res_outcome.medium_ids,
+        stale_ids=stale_ids,
         threads_pending_extraction=pending_extraction,
     )
     if gh_client is not None:
