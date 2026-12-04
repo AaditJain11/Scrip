@@ -12,5 +12,12 @@
     "lane": "fresh",
     "source_id": "aftermarket-report",
     "title": "Markets turn cautious ahead of RBI policy; Nifty ends flat near 25,650"
+  },
+  "dd47555e9b05": {
+    "status": "read",
+    "date": "2026-12-04",
+    "lane": "fresh",
+    "source_id": "finshots",
+    "title": "Why did COP31 fail?"
   }
 }
