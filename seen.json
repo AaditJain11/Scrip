@@ -19,5 +19,12 @@
     "lane": "fresh",
     "source_id": "finshots",
     "title": "Why did COP31 fail?"
+  },
+  "c402455e045d": {
+    "status": "expired",
+    "date": "2026-12-04",
+    "lane": "fresh",
+    "source_id": "finshots",
+    "title": "As we prepare for 6G, has 5G even paid off?"
   }
 }

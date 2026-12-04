@@ -335,5 +335,13 @@
       "quant-research"
     ],
     "date": "2026-12-04"
+  },
+  "arxiv:2612.02801": {
+    "kind": "research",
+    "topics": [
+      "derivatives-risk",
+      "corporate-finance-valuation"
+    ],
+    "date": "2026-12-04"
   }
 }

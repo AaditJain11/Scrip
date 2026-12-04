@@ -3,7 +3,7 @@
     "2026-12-04": {
       "picks": 6,
       "notes": 2,
-      "expired": 0,
+      "expired": 1,
       "skipped": 1,
       "by_region": {
         "india": 4,
