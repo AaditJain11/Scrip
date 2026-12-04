@@ -343,5 +343,141 @@
       "corporate-finance-valuation"
     ],
     "date": "2026-12-04"
+  },
+  "cdc2f0873b08": {
+    "kind": "explainer",
+    "topics": [
+      "personal-finance-investing",
+      "corporate-finance-valuation"
+    ],
+    "date": "2026-12-04"
+  },
+  "d369ec545803": {
+    "kind": "news",
+    "topics": [
+      "equity-markets",
+      "central-banking-rates"
+    ],
+    "date": "2026-12-04"
+  },
+  "arxiv:1206.6283": {
+    "kind": "research",
+    "topics": [
+      "quant-research",
+      "corporate-finance-valuation"
+    ],
+    "date": "2026-12-04"
+  },
+  "arxiv:2403.08811": {
+    "kind": "research",
+    "topics": [
+      "fixed-income-credit",
+      "personal-finance-investing",
+      "regulation-policy"
+    ],
+    "date": "2026-12-04"
+  },
+  "arxiv:2105.02782": {
+    "kind": "research",
+    "topics": [
+      "fintech-payments",
+      "derivatives-risk"
+    ],
+    "date": "2026-12-04"
+  },
+  "arxiv:1407.3390": {
+    "kind": "research",
+    "topics": [
+      "equity-markets",
+      "quant-research"
+    ],
+    "date": "2026-12-04"
+  },
+  "arxiv:1712.00235": {
+    "kind": "research",
+    "topics": [
+      "commodities-energy",
+      "derivatives-risk"
+    ],
+    "date": "2026-12-04"
+  },
+  "arxiv:0907.3282": {
+    "kind": "research",
+    "topics": [
+      "derivatives-risk",
+      "quant-research"
+    ],
+    "date": "2026-12-04"
+  },
+  "arxiv:1507.07219": {
+    "kind": "explainer",
+    "topics": [
+      "quant-research",
+      "derivatives-risk"
+    ],
+    "date": "2026-12-04"
+  },
+  "arxiv:1809.10554": {
+    "kind": "research",
+    "topics": [
+      "commodities-energy",
+      "quant-research"
+    ],
+    "date": "2026-12-04"
+  },
+  "arxiv:2009.11189": {
+    "kind": "research",
+    "topics": [
+      "quant-research"
+    ],
+    "date": "2026-12-04"
+  },
+  "arxiv:2303.14533": {
+    "kind": "research",
+    "topics": [
+      "quant-research",
+      "equity-markets"
+    ],
+    "date": "2026-12-04"
+  },
+  "arxiv:2304.06037": {
+    "kind": "research",
+    "topics": [
+      "quant-research"
+    ],
+    "date": "2026-12-04"
+  },
+  "arxiv:2503.21422": {
+    "kind": "research",
+    "topics": [
+      "quant-research"
+    ],
+    "date": "2026-12-04"
+  },
+  "arxiv:1310.3113": {
+    "kind": "research",
+    "topics": [
+      "derivatives-risk",
+      "quant-research"
+    ],
+    "date": "2026-12-04"
+  },
+  "arxiv:2407.07898": {
+    "kind": "research",
+    "topics": [
+      "fintech-payments",
+      "central-banking-rates",
+      "regulation-policy"
+    ],
+    "date": "2026-12-04"
+  },
+  "arxiv:1809.01987": {
+    "kind": "research",
+    "topics": [
+      "banking-financial-system",
+      "derivatives-risk",
+      "regulation-policy"
+    ],
+    "date": "2026-12-04"
   }
 }
