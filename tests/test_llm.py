@@ -1,4 +1,4 @@
-"""Tests for scrip.llm Gemini provider wrapper."""
+"""Tests for scrip.llm Gemini provider wrapper (R16, R19)."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from unittest.mock import MagicMock
 
 from scrip.config import LLMConfig
 from scrip.llm import (
+    UNTRUSTED_DATA_RULE,
     GeminiClient,
     LLMBudgetExceededError,
     LLMError,
@@ -47,7 +48,7 @@ class TestGeminiClient(unittest.TestCase):
         with self.assertRaises(LLMModelUnavailableError):
             client.verify_models()
 
-    def test_schema_repair_retry_succeeds(self) -> None:
+    def test_schema_repair_retry_counts_as_one_logical_call(self) -> None:
         session = MagicMock()
         session.post.side_effect = [
             _mock_gemini_response("not valid json"),
@@ -58,7 +59,8 @@ class TestGeminiClient(unittest.TestCase):
         )
         res = client.complete_json("test prompt", _require_ok)
         self.assertEqual(res, {"ok": True})
-        self.assertEqual(client.calls_used, 2)
+        # R16: one logical call regardless of schema-repair retry
+        self.assertEqual(client.calls_used, 1)
         self.assertFalse(client.degraded)
 
     def test_double_invalid_json_marks_degraded_and_raises(self) -> None:
@@ -73,6 +75,7 @@ class TestGeminiClient(unittest.TestCase):
         with self.assertRaises(LLMError):
             client.complete_json("test", lambda d: d)
         self.assertTrue(client.degraded)
+        self.assertEqual(client.calls_used, 1)
 
     def test_budget_cap_enforced(self) -> None:
         client = GeminiClient(api_key="AQ.test", config=self.cfg, sleep_fn=lambda _: None)
@@ -86,9 +89,7 @@ class TestGeminiClient(unittest.TestCase):
         self.assertIn("A" * 10, wrapped)
         self.assertNotIn("A" * 11, wrapped)
 
-
-
-    def test_http_5xx_429_retries_with_2_6_15_backoff_before_degrading(self) -> None:
+    def test_http_5xx_429_retries_cap_at_4_and_count_one_logical_call(self) -> None:
         sleeps: list[float] = []
         session = MagicMock()
         session.post.side_effect = [
@@ -107,7 +108,20 @@ class TestGeminiClient(unittest.TestCase):
         res = client.complete_json("test", _require_ok)
         self.assertEqual(res, {"ok": True})
         self.assertEqual(sleeps, [2.0, 6.0, 15.0])
+        self.assertEqual(client.calls_used, 1)
+        self.assertEqual(session.post.call_count, 4)
         self.assertFalse(client.degraded)
+
+    def test_system_instruction_contains_verbatim_untrusted_rule(self) -> None:
+        session = MagicMock()
+        session.post.return_value = _mock_gemini_response(json.dumps({"ok": True}))
+        client = GeminiClient(
+            api_key="AQ.test", config=self.cfg, session=session, sleep_fn=lambda _: None
+        )
+        client.complete_json("test", _require_ok)
+        payload = session.post.call_args.kwargs["json"]
+        sys_text = payload["system_instruction"]["parts"][0]["text"]
+        self.assertIn(UNTRUSTED_DATA_RULE, sys_text)
 
 
 if __name__ == "__main__":

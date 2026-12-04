@@ -1,453 +1,442 @@
-"""Candidate retrieval, normalization, deduplication, and exclusion across lanes."""
+"""Candidate lanes (fresh, research) and pre-filter to 40 (PRD B8.7, B8.8)."""
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
-from pathlib import Path
+from datetime import UTC, date, datetime
 from typing import Any
 
-import yaml
-
-from scrip.config import ProfileConfig
-from scrip.gaps import select_gaps_for_lane
-from scrip.models import Candidate
+from scrip.config import ProfileConfig, SourceConfig
+from scrip.dedup import clean_dedup_exclude
+from scrip.models import Candidate, Item
 from scrip.sources.arxiv import ArxivClient, ArxivError
-from scrip.sources.s2 import SemanticScholarClient, SemanticScholarError
+from scrip.sources.feeds import fetch_source_feed, truncate_excerpt
+from scrip.sources.http import PoliteHttpClient
+from scrip.topics import assign_topics_from_keywords, primary_topic
 
-_NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
+_LANE_PRIORITY = {"thread": 4, "archive": 3, "research": 2, "fresh": 1}
+_TIER_WEIGHT = {"core": 1.0, "trusted": 0.7, "experimental": 0.3}
+_THREAD_PREFERRED_KINDS = {
+    "prerequisite": frozenset(("explainer",)),
+    "detail": frozenset(("analysis",)),
+    "open_question": frozenset(("analysis", "research")),
+    "curiosity": frozenset(),
+}
+
+
+def _within_window(published: str | None, today: date, window_days: int) -> bool:
+    if not published:
+        return False
+    try:
+        pub = date.fromisoformat(published[:10])
+    except ValueError:
+        return False
+    delta = (today - pub).days
+    return 0 <= delta <= window_days
+
+
+def _apply_keyword_topics(
+    items: list[Item],
+    profile: ProfileConfig,
+    source_hints: dict[str, list[str]],
+) -> None:
+    for it in items:
+        if not it.topics:
+            it.topics = assign_topics_from_keywords(
+                it.title,
+                it.excerpt,
+                profile.topics,
+                profile.topic_keywords,
+                topic_hints=source_hints.get(it.source_id, []),
+            )
+
+
+def _arxiv_candidate_to_item(cand: Candidate, profile: ProfileConfig) -> Item:
+    excerpt, thin = truncate_excerpt(cand.abstract, profile.max_excerpt_chars)
+    topics = assign_topics_from_keywords(
+        cand.title,
+        excerpt,
+        profile.topics,
+        profile.topic_keywords,
+        topic_hints=["quant-research"],
+    )
+    return Item(
+        item_id=cand.paper_id,
+        url=cand.url,
+        title=cand.title,
+        source_id="arxiv",
+        published=cand.published or None,
+        excerpt=excerpt,
+        kind="research",
+        region="global",
+        tier="trusted",
+        access="free",
+        topics=topics,
+        reading_minutes=None,
+        lane="research",
+        triggered_by=cand.triggered_by,
+        thin_excerpt=thin,
+        source_name="arXiv",
+    )
+
+
+def build_fresh_lane(
+    raw_feed_items: list[Item],
+    profile: ProfileConfig,
+    sources: list[SourceConfig],
+    *,
+    today_str: str,
+    seen: dict[str, dict[str, Any]],
+    queue: list[dict[str, Any]],
+    steering: dict[str, Any],
+) -> tuple[list[Item], bool]:
+    """Build fresh lane with 7-day window, relaxing once to 14 days if < 10 items (B8.7)."""
+    today = date.fromisoformat(today_str)
+    source_hints = {s.id: s.topic_hints for s in sources}
+
+    def _run_window(window_days: int) -> list[Item]:
+        in_win = [
+            Item(**{**it.to_dict(), "lane": "fresh"})
+            for it in raw_feed_items
+            if _within_window(it.published, today, window_days)
+        ]
+        _apply_keyword_topics(in_win, profile, source_hints)
+        return clean_dedup_exclude(
+            in_win,
+            today_str=today_str,
+            seen=seen,
+            queue=queue,
+            steering=steering,
+            blocked_domains=profile.blocked_domains,
+            blocked_keywords=profile.blocked_keywords,
+            allow_paywalled=profile.allow_paywalled,
+            title_jaccard=profile.limits.title_jaccard,
+            dedup_window_days=profile.limits.dedup_window_days,
+        )
+
+    fresh = _run_window(profile.limits.fresh_window_days)
+    relaxed = False
+    if len(fresh) < 10:
+        fresh = _run_window(profile.limits.fresh_window_relaxed_days)
+        relaxed = True
+    return fresh, relaxed
+
+
+def build_research_lane(
+    arxiv_client: ArxivClient,
+    profile: ProfileConfig,
+    *,
+    today_str: str,
+    seen: dict[str, dict[str, Any]],
+    queue: list[dict[str, Any]],
+    steering: dict[str, Any],
+    now: datetime | None = None,
+) -> tuple[list[Item], bool]:
+    """Fetch arXiv q-fin papers (no keyword filter, cap 30, 7d relaxed once to 14d) (B8.7)."""
+    ref_now = now or datetime.strptime(today_str, "%Y-%m-%d").replace(tzinfo=UTC)
+
+    def _fetch_and_clean(days: int) -> list[Item]:
+        cands = arxiv_client.search_recent(
+            categories=profile.arxiv_categories,
+            keywords=None,
+            max_results=30,
+            days=days,
+            now=ref_now,
+            lane="research",
+            fetch_size=60,
+        )
+        items = [_arxiv_candidate_to_item(c, profile) for c in cands[:30]]
+        return clean_dedup_exclude(
+            items,
+            today_str=today_str,
+            seen=seen,
+            queue=queue,
+            steering=steering,
+            blocked_domains=profile.blocked_domains,
+            blocked_keywords=profile.blocked_keywords,
+            allow_paywalled=profile.allow_paywalled,
+            title_jaccard=profile.limits.title_jaccard,
+            dedup_window_days=profile.limits.dedup_window_days,
+        )[:30]
+
+    items = _fetch_and_clean(7)
+    relaxed = False
+    if not items:
+        items = _fetch_and_clean(14)
+        relaxed = True
+    return items, relaxed
+
+
+def merge_lanes(lanes: dict[str, list[Item]]) -> dict[str, list[Item]]:
+    """Deduplicate items across lanes keeping priority: thread > archive > research > fresh."""
+    best_lane: dict[str, tuple[int, Item]] = {}
+    for lane_name, lane_items in lanes.items():
+        prio = _LANE_PRIORITY.get(lane_name, 0)
+        for it in lane_items:
+            existing = best_lane.get(it.item_id)
+            if existing is None or prio > existing[0]:
+                copied = Item(**{**it.to_dict(), "lane": lane_name})
+                best_lane[it.item_id] = (prio, copied)
+
+    merged: dict[str, list[Item]] = {k: [] for k in lanes}
+    for _, item in best_lane.values():
+        merged.setdefault(item.lane, []).append(item)
+    return merged
+
+
+def compute_pre_score(
+    item: Item,
+    *,
+    today_str: str,
+    topic_need: dict[str, float],
+    thread_score: float = 0.0,
+    thread_type: str | None = None,
+) -> float:
+    """Compute exact B8.8 pre_score."""
+    if item.lane == "archive":
+        recency = 0.3
+    elif item.published:
+        try:
+            age = max(0, (date.fromisoformat(today_str) - date.fromisoformat(item.published)).days)
+        except ValueError:
+            age = 14
+        recency = max(0.0, 1.0 - age / 14.0)
+    else:
+        recency = 0.0
+
+    tier_w = _TIER_WEIGHT.get(item.tier, 0.3)
+    pt = primary_topic(item.topics)
+    need_w = topic_need.get(pt, 0.0) if pt else 0.0
+    tw = thread_score if item.lane == "thread" else 0.0
+    preferred = _THREAD_PREFERRED_KINDS.get(thread_type or "", frozenset())
+    kind_bonus = 0.20 if (item.lane == "thread" and item.kind in preferred) else 0.0
+    return 0.40 * recency + 0.30 * tier_w + 0.20 * need_w + 0.10 * tw + kind_bonus
+
+
+def _largest_remainder_quotas(
+    weights: dict[str, float],
+    capacities: dict[str, int],
+    target_total: int,
+) -> dict[str, int]:
+    """Allocate up to target_total slots across lanes via largest-remainder rounding."""
+    lane_order = ("thread", "archive", "research", "fresh")
+    active = [ln for ln in lane_order if capacities.get(ln, 0) > 0 and weights.get(ln, 0.0) > 0]
+    quotas: dict[str, int] = {ln: 0 for ln in capacities}
+    remaining_slots = min(target_total, sum(capacities.get(ln, 0) for ln in active))
+
+    while remaining_slots > 0 and active:
+        w_sum = sum(weights[ln] for ln in active)
+        if w_sum <= 0:
+            break
+        raw = {ln: remaining_slots * (weights[ln] / w_sum) for ln in active}
+        floors = {ln: int(raw[ln]) for ln in active}
+        remainders = sorted(
+            active,
+            key=lambda ln: (-(raw[ln] - floors[ln]), lane_order.index(ln)),
+        )
+        leftover = remaining_slots - sum(floors.values())
+        for ln in remainders[:leftover]:
+            floors[ln] += 1
+
+        progressed = False
+        next_active: list[str] = []
+        for ln in active:
+            cap_left = capacities[ln] - quotas[ln]
+            add = min(floors[ln], cap_left)
+            quotas[ln] += add
+            remaining_slots -= add
+            if add > 0:
+                progressed = True
+            if quotas[ln] < capacities[ln]:
+                next_active.append(ln)
+        if not progressed:
+            break
+        active = next_active
+
+    return quotas
+
+
+def prefilter_candidates(
+    lanes: dict[str, list[Item]],
+    profile: ProfileConfig,
+    *,
+    today_str: str,
+    topic_need: dict[str, float],
+    thread_scores: dict[str, float] | None = None,
+    thread_types: dict[str, str] | None = None,
+) -> tuple[list[Item], dict[str, float]]:
+    """Pre-filter merged lane items to prefilter_size (40) with region guarantee (B8.8)."""
+    merged = merge_lanes(lanes)
+    t_scores = thread_scores or {}
+    t_types = thread_types or {}
+
+    scored_by_lane: dict[str, list[tuple[float, Item]]] = {}
+    pre_scores: dict[str, float] = {}
+    for lane_name, lane_items in merged.items():
+        scored: list[tuple[float, Item]] = []
+        for it in lane_items:
+            ps = compute_pre_score(
+                it,
+                today_str=today_str,
+                topic_need=topic_need,
+                thread_score=t_scores.get(it.item_id, 0.0),
+                thread_type=t_types.get(it.triggered_by or ""),
+            )
+            pre_scores[it.item_id] = ps
+            scored.append((ps, it))
+        scored.sort(
+            key=lambda pair: (
+                -pair[0],
+                -(
+                    int((pair[1].published or "0000-00-00").replace("-", ""))
+                    if pair[1].published
+                    else 0
+                ),
+                pair[1].item_id,
+            )
+        )
+        scored_by_lane[lane_name] = scored
+
+    capacities = {ln: len(v) for ln, v in scored_by_lane.items()}
+    quotas = _largest_remainder_quotas(profile.lanes, capacities, profile.limits.prefilter_size)
+
+    selected: list[Item] = []
+    selected_ids: set[str] = set()
+    unselected: list[Item] = []
+    for lane_name, scored in scored_by_lane.items():
+        q = quotas.get(lane_name, 0)
+        for idx, (_, it) in enumerate(scored):
+            if idx < q:
+                selected.append(it)
+                selected_ids.add(it.item_id)
+            else:
+                unselected.append(it)
+
+    # Region guarantee (B8.8): ensure at least min_global_in_prefilter global items if available
+    min_global = profile.limits.min_global_in_prefilter
+    global_selected = sum(1 for it in selected if it.region == "global")
+    unselected_globals = [it for it in unselected if it.region == "global"]
+    unselected_globals.sort(key=lambda it: (-pre_scores[it.item_id], it.item_id))
+
+    while global_selected < min_global and unselected_globals:
+        india_selected = [it for it in selected if it.region == "india"]
+        if not india_selected:
+            break
+        worst_india = min(india_selected, key=lambda it: (pre_scores[it.item_id], it.item_id))
+        best_global = unselected_globals.pop(0)
+        selected.remove(worst_india)
+        selected.append(best_global)
+        global_selected += 1
+
+    selected.sort(key=lambda it: (-pre_scores[it.item_id], it.item_id))
+    return selected, pre_scores
 
 
 @dataclass
 class GatherResult:
-    candidates: list[Candidate]
-    lane_counts: dict[str, int] = field(default_factory=dict)
-    failures: list[str] = field(default_factory=list)
-    s2_calls_used: int = 0
-    s2_calls_skipped: int = 0
-    gaps_searched: list[str] = field(default_factory=list)
+    lanes: dict[str, list[Item]]
+    source_logs: list[dict[str, Any]] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    all_feeds_failed: bool = False
 
 
-def normalize_title(title: str) -> str:
-    """Lowercase and strip punctuation/whitespace for title deduplication."""
-    return _NON_ALNUM_RE.sub(" ", title.lower()).strip()
-
-
-def deduplicate_candidates(candidates: list[Candidate]) -> list[Candidate]:
-    """Deduplicate by arXiv ID, then DOI, then normalized title (preserving first seen)."""
-    seen_arxiv: set[str] = set()
-    seen_doi: set[str] = set()
-    seen_titles: set[str] = set()
-    unique: list[Candidate] = []
-
-    for cand in candidates:
-        arxiv_key = (cand.arxiv_id or "").strip().lower()
-        if not arxiv_key and cand.paper_id.startswith("arxiv:"):
-            arxiv_key = cand.paper_id.removeprefix("arxiv:").strip().lower()
-
-        doi_key = (cand.doi or "").strip().lower()
-        if not doi_key and cand.paper_id.startswith("doi:"):
-            doi_key = cand.paper_id.removeprefix("doi:").strip().lower()
-
-        title_key = normalize_title(cand.title)
-
-        if arxiv_key and arxiv_key in seen_arxiv:
-            continue
-        if doi_key and doi_key in seen_doi:
-            continue
-        if title_key and title_key in seen_titles:
-            continue
-
-        if arxiv_key:
-            seen_arxiv.add(arxiv_key)
-        if doi_key:
-            seen_doi.add(doi_key)
-        if title_key:
-            seen_titles.add(title_key)
-        unique.append(cand)
-
-    return unique
-
-
-def _is_excluded_by_seen(
-    paper_id: str,
-    seen_records: list[dict[str, Any]],
-    now: datetime,
-    cooldown_days: int = 60,
-) -> bool:
-    for rec in seen_records:
-        if rec.get("paper_id") != paper_id:
-            continue
-        status = rec.get("status")
-        if status == "read":
-            return True
-        if status in ("skipped", "expired"):
-            date_str = str(rec.get("date") or "")
-            try:
-                rec_dt = datetime.strptime(date_str[:10], "%Y-%m-%d").replace(tzinfo=UTC)
-                if (now - rec_dt).days < cooldown_days:
-                    return True
-            except ValueError:
-                return True
-    return False
-
-
-def filter_excluded_candidates(
-    candidates: list[Candidate],
-    seen_records: list[dict[str, Any]],
-    queue_records: list[dict[str, Any]],
+def gather_f2_lanes(
     profile: ProfileConfig,
-    now: datetime | None = None,
-    open_pick_ids: set[str] | None = None,
-) -> list[Candidate]:
-    """Exclude papers in seen.json (within cooldown), queue.json (unless queue-pool), or blocked."""
-    ref_now = now or datetime.now(UTC)
-    queued_ids = {rec.get("paper_id") for rec in queue_records if rec.get("paper_id")}
-    blocked_kw = [k.lower() for k in profile.blocked_keywords]
-    blocked_auth = [a.lower() for a in profile.blocked_authors]
-
-    active_open = open_pick_ids or set()
-    kept: list[Candidate] = []
-    for cand in candidates:
-        if cand.paper_id in active_open:
-            continue
-        if cand.paper_id in queued_ids and cand.source != "queue":
-            continue
-        if _is_excluded_by_seen(cand.paper_id, seen_records, ref_now):
-            continue
-        text = f"{cand.title} {cand.abstract}".lower()
-        if any(kw in text for kw in blocked_kw):
-            continue
-        authors_lower = [a.lower() for a in cand.authors]
-        if any(b in author for b in blocked_auth for author in authors_lower):
-            continue
-        kept.append(cand)
-    return kept
-
-
-def _recent_note_papers(notes_dir: Path, limit: int = 10) -> list[tuple[str, str]]:
-    """Return up to `limit` (paper_id, note_path) pairs from the newest notes."""
-    if not notes_dir.exists():
-        return []
-    note_files = sorted(
-        (p for p in notes_dir.glob("*.md") if p.is_file()),
-        key=lambda p: p.name,
-        reverse=True,
-    )[:limit]
-
-    results: list[tuple[str, str]] = []
-    for note_path in note_files:
-        text = note_path.read_text(encoding="utf-8")
-        if not text.startswith("---"):
-            continue
-        parts = text.split("---", 2)
-        if len(parts) < 3:
-            continue
-        try:
-            fm = yaml.safe_load(parts[1]) or {}
-        except yaml.YAMLError:
-            continue
-        pid = fm.get("paper_id")
-        if isinstance(pid, str) and pid.strip():
-            results.append((pid.strip(), str(note_path)))
-    return results
-
-
-def _queries_for_gap_strategy(gap: dict[str, Any]) -> list[str]:
-    """FR-GAP-6: order queries according to gap type (prerequisite/detail/open_question)."""
-    queries = [str(q).strip() for q in (gap.get("queries") or []) if str(q).strip()]
-    if not queries:
-        fallback = str(gap.get("concept") or gap.get("text") or "").strip()
-        return [fallback] if fallback else []
-    gap_type = str(gap.get("type") or "detail").lower()
-    if gap_type == "prerequisite" and len(queries) >= 2:
-        return [queries[1], queries[0], *queries[2:]]
-    if gap_type == "open_question" and len(queries) >= 3:
-        return [queries[2], queries[0], queries[1]]
-    return queries
-
-
-def _match_queue_pool_for_gap(
-    gap: dict[str, Any],
-    queue_records: list[dict[str, Any]],
-) -> list[Candidate]:
-    """A3: match queued papers whose title/abstract aligns with an open gap's concept."""
-    concept = str(gap.get("concept") or "").strip().lower()
-    tokens = [t for t in _NON_ALNUM_RE.split(concept) if len(t) >= 3]
-    if not tokens:
-        return []
-
-    matched: list[Candidate] = []
-    for rec in queue_records:
-        pid = str(rec.get("paper_id") or "").strip()
-        title = str(rec.get("title") or "").strip()
-        abstract = str(rec.get("abstract") or "").strip()
-        if not pid or not title:
-            continue
-        haystack = f"{title} {abstract}".lower()
-        hits = sum(1 for tok in tokens if tok in haystack)
-        if hits >= max(1, min(2, len(tokens))):
-            matched.append(
-                Candidate(
-                    paper_id=pid,
-                    source="queue",
-                    title=title,
-                    authors=list(rec.get("authors") or []),
-                    abstract=abstract,
-                    published=str(rec.get("queued_date") or ""),
-                    venue="from your queue",
-                    citation_count=int(rec.get("citation_count") or 0),
-                    url=str(rec.get("url") or ""),
-                    categories=list(rec.get("categories") or []),
-                    lane="gap",
-                    triggered_by=str(gap.get("id") or ""),
-                    tldr="from your queue",
-                )
-            )
-    return matched
-
-
-def build_gap_lane(
-    gaps: list[dict[str, Any]],
-    queue_records: list[dict[str, Any]],
-    arxiv_client: ArxivClient,
-    s2_client: SemanticScholarClient,
+    sources: list[SourceConfig],
     *,
-    max_gaps: int,
+    source_state: dict[str, dict[str, Any]],
+    seen: dict[str, dict[str, Any]],
+    queue: list[dict[str, Any]],
+    steering: dict[str, Any],
+    today_str: str,
+    http: PoliteHttpClient | None = None,
+    arxiv_client: ArxivClient | None = None,
     now: datetime | None = None,
-    failures: list[str] | None = None,
-) -> tuple[list[Candidate], list[str]]:
-    """FR-CAND-3, FR-GAP-5/6, A3, A4: search arXiv always + S2 if available + queue pool."""
-    ref_now = now or datetime.now(UTC)
-    selected = select_gaps_for_lane(gaps, max_gaps=max_gaps)
-    if not selected:
-        return [], []
-
-    all_candidates: list[Candidate] = []
-    searched_ids: list[str] = []
-
-    for gap in selected:
-        gid = str(gap["id"])
-        gap_type = str(gap.get("type") or "detail").lower()
-        ordered_queries = _queries_for_gap_strategy(gap)
-        per_gap: list[Candidate] = []
-
-        # A3: queue pool candidates matching this gap's concept
-        per_gap.extend(_match_queue_pool_for_gap(gap, queue_records))
-
-        # A4: ALWAYS run arXiv search for each selected gap
-        for query in ordered_queries[:2]:
-            try:
-                per_gap.extend(
-                    arxiv_client.search_query(query, max_results=5, lane="gap", triggered_by=gid)
-                )
-            except ArxivError as exc:
-                if failures is not None:
-                    failures.append(f"gap {gid} (arXiv): {exc}")
-
-        # S2 search only if available (graceful fallback on any S2 error)
-        s2_kwargs: dict[str, Any] = {"limit": 5, "lane": "gap", "triggered_by": gid}
-        if gap_type == "prerequisite":
-            s2_kwargs["min_citation_count"] = 20
-        elif gap_type == "open_question":
-            s2_kwargs["year"] = f"{ref_now.year - 1}-{ref_now.year}"
-
-        for query in ordered_queries[:2]:
-            try:
-                per_gap.extend(s2_client.search_papers(query, **s2_kwargs))
-            except SemanticScholarError as exc:
-                if failures is not None:
-                    failures.append(f"gap {gid} (S2 skipped, arXiv kept): {exc}")
-                break
-
-        gap["times_searched"] = int(gap.get("times_searched") or 0) + 1
-        searched_ids.append(gid)
-        all_candidates.extend(deduplicate_candidates(per_gap)[:10])
-
-    return all_candidates, searched_ids
-
-
-def build_niche_lane(
-    profile: ProfileConfig,
-    arxiv_client: ArxivClient,
-    now: datetime | None = None,
-    days: int = 7,
-) -> list[Candidate]:
-    """FR-CAND-2: arXiv papers from last `days` in configured categories, keyword-filtered."""
-    return arxiv_client.search_recent(
-        categories=profile.arxiv_categories,
-        keywords=profile.keywords,
-        max_results=60,
-        days=days,
-        now=now,
-        lane="niche",
-        fetch_size=60,
-    )
-
-
-def build_citation_lane(
-    notes_dir: Path,
-    s2_client: SemanticScholarClient,
-    max_notes: int = 10,
-) -> list[Candidate]:
-    """FR-CAND-4: references and citations of papers in the last `max_notes` notes."""
-    note_papers = _recent_note_papers(notes_dir, limit=max_notes)
-    if not note_papers:
-        return []
-
-    candidates: list[Candidate] = []
-    for paper_id, note_path in note_papers:
-        refs = s2_client.get_references(paper_id, limit=10, triggered_by=note_path)
-        cites = s2_client.get_citations(paper_id, limit=10, triggered_by=note_path)
-        refs_sorted = sorted(refs, key=lambda c: c.citation_count, reverse=True)[:5]
-        cites_sorted = sorted(cites, key=lambda c: c.published, reverse=True)[:5]
-        candidates.extend(refs_sorted)
-        candidates.extend(cites_sorted)
-    return candidates
-
-
-def build_essentials_lane(
-    profile: ProfileConfig,
-    s2_client: SemanticScholarClient,
-    arxiv_client: ArxivClient,
-    now: datetime | None = None,
-    failures: list[str] | None = None,
-) -> list[Candidate]:
-    """FR-CAND-5 + Sec 20.3: recent trending work plus 1 foundational classic per week."""
-    ref_now = now or datetime.now(UTC)
-    recent_year = f"{ref_now.year - 1}-{ref_now.year}"
-    query = " OR ".join(f'"{kw}"' for kw in profile.keywords[:3]) or "machine learning"
-
-    candidates: list[Candidate] = []
-    try:
-        trending = s2_client.search_papers(
-            query=query,
-            limit=12,
-            min_citation_count=20,
-            year=recent_year,
-            lane="essential",
-            triggered_by="essential:trending",
-        )
-        candidates.extend(trending)
-
-        if ref_now.weekday() == 6:
-            classics = s2_client.search_papers(
-                query=profile.keywords[0] if profile.keywords else "representation learning",
-                limit=5,
-                min_citation_count=500,
-                year="2005-2019",
-                lane="essential",
-                triggered_by="essential:classic",
-            )
-            candidates.extend(classics[:2])
-    except SemanticScholarError as exc:
-        if failures is not None:
-            failures.append(f"essential (S2 fallback to arXiv): {exc}")
-        fallback = arxiv_client.search_recent(
-            categories=profile.arxiv_categories,
-            keywords=None,
-            max_results=15,
-            days=7,
-            now=ref_now,
-            lane="essential",
-            fetch_size=60,
-        )
-        for cand in fallback:
-            cand.triggered_by = "essential:arxiv_fallback"
-        candidates.extend(fallback)
-
-    return candidates
-
-
-def gather_candidates(
-    profile: ProfileConfig,
-    seen_records: list[dict[str, Any]],
-    queue_records: list[dict[str, Any]],
-    arxiv_client: ArxivClient,
-    s2_client: SemanticScholarClient,
-    notes_dir: str | Path = "notes",
-    now: datetime | None = None,
-    gaps: list[dict[str, Any]] | None = None,
-    open_pick_ids: set[str] | None = None,
 ) -> GatherResult:
-    """Gather, deduplicate, and filter candidates across lanes with graceful degradation."""
-    ref_now = now or datetime.now(UTC)
-    raw_candidates: list[Candidate] = []
-    failures: list[str] = []
-    gaps_searched: list[str] = []
-
-    # 1. Gap lane (T1: max 3 gaps without S2_API_KEY, 5 with)
-    if gaps:
-        max_gaps = 5 if s2_client.api_key else 3
-        gap_cands, gaps_searched = build_gap_lane(
-            gaps,
-            queue_records,
-            arxiv_client,
-            s2_client,
-            max_gaps=max_gaps,
-            now=ref_now,
-            failures=failures,
-        )
-        raw_candidates.extend(gap_cands)
-
-    # 2. Niche-fresh lane (arXiv)
-    try:
-        niche = build_niche_lane(profile, arxiv_client, now=ref_now, days=7)
-        raw_candidates.extend(niche)
-    except ArxivError as exc:
-        failures.append(f"niche (arXiv): {exc}")
-
-    # 3. Citation lane (Semantic Scholar)
-    try:
-        citation = build_citation_lane(Path(notes_dir), s2_client)
-        raw_candidates.extend(citation)
-    except SemanticScholarError as exc:
-        failures.append(f"citation (S2): {exc}")
-
-    # 4. Essentials lane (S2 with arXiv fallback)
-    try:
-        essentials = build_essentials_lane(
-            profile, s2_client, arxiv_client, now=ref_now, failures=failures
-        )
-        raw_candidates.extend(essentials)
-    except (SemanticScholarError, ArxivError) as exc:
-        failures.append(f"essential: {exc}")
-
-    deduped = deduplicate_candidates(raw_candidates)
-    filtered = filter_excluded_candidates(
-        deduped,
-        seen_records=seen_records,
-        queue_records=queue_records,
-        profile=profile,
-        now=ref_now,
-        open_pick_ids=open_pick_ids,
+    """Fetch enabled non-auto-disabled feeds and arXiv research lane (F2 scope)."""
+    client = http or PoliteHttpClient(
+        profile.owner_github_username,
+        timeout_seconds=profile.limits.fetch_timeout_seconds,
     )
+    arxiv = arxiv_client or ArxivClient(owner_github_username=profile.owner_github_username)
 
-    if not filtered and not failures:
-        try:
-            relaxed = build_niche_lane(profile, arxiv_client, now=ref_now, days=14)
-            deduped = deduplicate_candidates(relaxed)
-            filtered = filter_excluded_candidates(
-                deduped,
-                seen_records=seen_records,
-                queue_records=queue_records,
-                profile=profile,
-                now=ref_now,
-                open_pick_ids=open_pick_ids,
+    raw_feed_items: list[Item] = []
+    source_logs: list[dict[str, Any]] = []
+    warnings: list[str] = []
+
+    enabled_sources = [
+        s
+        for s in sources
+        if s.enabled and not bool((source_state.get(s.id) or {}).get("auto_disabled", False))
+    ]
+    failed_count = 0
+
+    for src in enabled_sources:
+        st = source_state.get(src.id) or {}
+        outcome = fetch_source_feed(
+            client,
+            src,
+            etag=st.get("etag"),
+            last_modified=st.get("last_modified"),
+            timezone=profile.timezone,
+            max_excerpt_chars=profile.max_excerpt_chars,
+            max_items=profile.limits.max_items_per_feed,
+        )
+        if outcome.error:
+            failed_count += 1
+            source_logs.append(
+                {"id": src.id, "status": "error", "items": 0, "error": outcome.error}
             )
-        except ArxivError as exc:
-            failures.append(f"niche-relaxed (arXiv): {exc}")
+            continue
+        parsed = outcome.parse_result
+        items = parsed.items if parsed else []
+        if parsed and parsed.warnings:
+            warnings.extend(parsed.warnings)
+        raw_feed_items.extend(items)
+        source_logs.append(
+            {
+                "id": src.id,
+                "status": "not_modified" if outcome.not_modified else "ok",
+                "items": len(items),
+                "error": None,
+            }
+        )
 
-    lane_counts: dict[str, int] = {}
-    for cand in filtered:
-        lane_counts[cand.lane] = lane_counts.get(cand.lane, 0) + 1
+    all_feeds_failed = bool(enabled_sources) and failed_count == len(enabled_sources)
+    if all_feeds_failed:
+        warnings.append("all_enabled_feeds_failed")
+
+    fresh_items, fresh_relaxed = build_fresh_lane(
+        raw_feed_items,
+        profile,
+        sources,
+        today_str=today_str,
+        seen=seen,
+        queue=queue,
+        steering=steering,
+    )
+    if fresh_relaxed:
+        warnings.append("fresh_window_relaxed_to_14d")
+
+    try:
+        research_items, research_relaxed = build_research_lane(
+            arxiv,
+            profile,
+            today_str=today_str,
+            seen=seen,
+            queue=queue,
+            steering=steering,
+            now=now,
+        )
+        if research_relaxed:
+            warnings.append("research_window_relaxed_to_14d")
+    except ArxivError as exc:
+        research_items = []
+        warnings.append(f"arxiv_failed: {str(exc)[:160]}")
 
     return GatherResult(
-        candidates=filtered,
-        lane_counts=lane_counts,
-        failures=failures,
-        s2_calls_used=s2_client.calls_used,
-        s2_calls_skipped=s2_client.calls_skipped,
-        gaps_searched=gaps_searched,
+        lanes={"fresh": fresh_items, "research": research_items, "thread": [], "archive": []},
+        source_logs=source_logs,
+        warnings=warnings,
+        all_feeds_failed=all_feeds_failed,
     )

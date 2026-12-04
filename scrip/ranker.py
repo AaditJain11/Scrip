@@ -1,379 +1,619 @@
-"""Candidate pre-filtering, LLM ranking with anti-hallucination guard, and selection rules."""
+"""LLM classify/rank calls and deterministic selection (B9, B10.1-B10.2, R9-R11, R21)."""
 
 from __future__ import annotations
 
 import json
-import math
+import logging
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 from typing import Any
 
-from scrip.config import ProfileConfig
+from scrip.config import ProfileConfig, SourceConfig
 from scrip.llm import GeminiClient, LLMError, wrap_untrusted_text
-from scrip.models import Candidate
+from scrip.models import Item
+from scrip.topics import primary_topic, prune_topics_cache
 
-_QUANT_CATEGORIES = ("q-fin.",)
-_QUANT_KEYWORDS = (
-    "portfolio",
-    "quant",
-    "financial",
-    "finance",
-    "trading",
-    "s&p",
-    "stock",
-    "market microstructure",
-    "arbitrage",
-    "volatility",
-    "asset pricing",
+logger = logging.getLogger(__name__)
+
+_ALLOWED_KINDS = frozenset(("news", "analysis", "explainer", "research", "story"))
+_DEEP_ELIGIBLE_KINDS = frozenset(("analysis", "explainer", "research", "story"))
+
+CLASSIFY_INSTRUCTION = (
+    "Label each finance reading item. Choose `kind` from "
+    "[news, analysis, explainer, research, story] and 1 to 3 `topics` from the allowed list. "
+    "Use only the title and excerpt."
+)
+
+RANK_INSTRUCTION = (
+    "Score every candidate from 0 to 1 for how worthwhile it is for this reader to read today. "
+    "Weights: insight or surprise 0.30, explanatory quality 0.25, novelty to the reader "
+    "(not covered by recent notes) 0.20, fit with open threads 0.10, reading-time fit "
+    "(deep reads best at 10 to 30 minutes, skims 7 or fewer; unknown time scores 0.5) 0.10, "
+    "source tier fit 0.05. Subtract up to 0.30 for promotional content, tips, or calls to buy "
+    "or sell. Never rate by expected market impact. Use only the provided ids and return every "
+    "id exactly once."
 )
 
 
 @dataclass
 class Pick:
-    candidate: Candidate
-    role: str  # "deep" or "skim"
+    item: Item
+    role: str
     score: float
+    adj_score: float
+    reason: str
     why_picked: str
-    gap_ids: list[str] = field(default_factory=list)
+    is_wildcard: bool = False
+    is_promoted: bool = False
 
 
 @dataclass
-class RankingResult:
+class SelectionResult:
     picks: list[Pick]
-    llm_used: bool
-    llm_degraded: bool
-    dropped_hallucinated_ids: list[str] = field(default_factory=list)
-    notes: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    llm_degraded: bool = False
 
 
-def is_quant_candidate(cand: Candidate) -> bool:
-    """Return True if candidate leans quantitative finance."""
-    if any(cat.lower().startswith(_QUANT_CATEGORIES) for cat in cand.categories):
-        return True
-    haystack = f"{cand.title} {cand.abstract}".lower()
-    return any(kw in haystack for kw in _QUANT_KEYWORDS)
+def heuristic_score(pre_score: float) -> float:
+    """Deterministic fallback score (B9)."""
+    return min(1.0, max(0.0, pre_score / 1.2))
 
 
-def heuristic_score(
-    cand: Candidate,
+def classify_shortlist(
+    shortlist: list[Item],
     profile: ProfileConfig,
-    now: datetime | None = None,
-) -> float:
-    """Deterministic fallback score combining lane weight, recency, citations, and keywords."""
-    ref_now = now or datetime.now(UTC)
-    lane_weight = profile.lanes.get(cand.lane, 0.1) * 40.0
+    sources: list[SourceConfig],
+    *,
+    llm: GeminiClient | None,
+    topics_cache: dict[str, dict[str, Any]],
+    today_str: str,
+) -> tuple[dict[str, dict[str, Any]], list[str]]:
+    """Run B10.1 classify on uncached shortlist items only; prune >90d cache entries (R9)."""
+    warnings: list[str] = []
+    cache = prune_topics_cache(topics_cache, today_str, max_age_days=90)
+    kind_modes = {s.id: s.kind_mode for s in sources}
+    allowed_topics = set(profile.topics)
 
-    recency_bonus = 0.0
-    if cand.published:
-        try:
-            pub_dt = datetime.strptime(cand.published[:10], "%Y-%m-%d").replace(tzinfo=UTC)
-            age_days = max(0, (ref_now - pub_dt).days)
-            recency_bonus = max(0.0, 20.0 - age_days * 1.2)
-        except ValueError:
-            pass
+    uncached = [it for it in shortlist if it.item_id not in cache]
 
-    citation_bonus = min(20.0, math.log1p(max(0, cand.citation_count)) * 3.0)
-
-    haystack = f"{cand.title} {cand.abstract}".lower()
-    kw_hits = sum(1 for kw in profile.keywords if kw.lower() in haystack)
-    kw_bonus = min(20.0, kw_hits * 6.0)
-
-    return round(lane_weight + recency_bonus + citation_bonus + kw_bonus, 3)
-
-
-def prefilter_candidates(
-    candidates: list[Candidate],
-    profile: ProfileConfig,
-    max_candidates: int = 40,
-    now: datetime | None = None,
-) -> list[Candidate]:
-    """FR-RANK-1: cap candidates to `max_candidates` via cheap deterministic scoring."""
-    scored = sorted(
-        candidates,
-        key=lambda c: heuristic_score(c, profile, now=now),
-        reverse=True,
-    )
-    return scored[:max_candidates]
-
-
-def _default_why_picked(cand: Candidate, open_gaps: list[dict[str, Any]]) -> str:
-    queue_suffix = " (from your queue)" if cand.source == "queue" else ""
-    if cand.lane == "gap" and cand.triggered_by:
-        for gap in open_gaps:
-            if gap.get("id") == cand.triggered_by:
-                concept = gap.get("concept") or gap.get("text") or cand.triggered_by
-                created = gap.get("created") or "recently"
-                return (
-                    f"Addresses your open gap '{concept}' ({cand.triggered_by}) "
-                    f"logged on {created}{queue_suffix}."
-                )
-        return f"Matches your open gap {cand.triggered_by}{queue_suffix}."
-    if cand.lane == "citation" and cand.triggered_by:
-        return f"Connected via citations to your recent note ({cand.triggered_by})."
-    if cand.lane == "essential":
-        if cand.triggered_by == "essential:classic":
-            return "Weekly foundational classic outside your active gap loop."
-        return "Broad field pick outside your active gap loop to keep breadth high."
-    return "Fresh arXiv paper matching your configured categories and research keywords."
-
-
-def _ensure_gap_attribution(
-    cand: Candidate,
-    reason: str,
-    open_gaps: list[dict[str, Any]],
-) -> str:
-    """Guarantee gap-lane picks name the triggering gap + date and queue tag."""
-    text = reason.strip()
-    if cand.lane == "gap" and cand.triggered_by:
-        gap = next((g for g in open_gaps if g.get("id") == cand.triggered_by), None)
-        if gap is not None:
-            created = str(gap.get("created") or "")
-            concept = str(gap.get("concept") or cand.triggered_by)
-            if created and created not in text:
-                text = (
-                    f"{text.rstrip('.')} (triggered by gap "
-                    f"{cand.triggered_by} '{concept}', {created})."
-                )
-    if cand.source == "queue" and "from your queue" not in text.lower():
-        text = f"{text.rstrip('.')} (from your queue)."
-    return text
-
-
-def _build_ranking_prompt(
-    candidates: list[Candidate],
-    profile: ProfileConfig,
-    open_gaps: list[dict[str, Any]],
-    notes_summary: str,
-) -> str:
-    compact_candidates = [
-        {
-            "id": c.paper_id,
-            "lane": c.lane,
-            "source": c.source,
-            "title": c.title,
-            "published": c.published,
-            "citations": c.citation_count,
-            "categories": c.categories[:5],
-            "triggered_by": c.triggered_by,
-            "tag": "from your queue" if c.source == "queue" else None,
-            "abstract": c.abstract[:1500],
-        }
-        for c in candidates
-    ]
-    compact_gaps = [
-        {
-            "id": g.get("id"),
-            "concept": g.get("concept"),
-            "type": g.get("type"),
-            "created": g.get("created"),
-            "text": str(g.get("text") or "")[:200],
-        }
-        for g in open_gaps
-        if g.get("status") == "open"
-    ]
-
-    notes_block = wrap_untrusted_text(
-        "notes_summary", notes_summary or "No notes yet.", max_chars=1500
-    )
-    gaps_block = wrap_untrusted_text(
-        "open_gaps", json.dumps(compact_gaps, ensure_ascii=False), max_chars=2500
-    )
-    cands_block = wrap_untrusted_text(
-        "candidates", json.dumps(compact_candidates, ensure_ascii=False), max_chars=28000
-    )
-
-    return (
-        "You are Scout, a research paper ranker for a single learner.\n"
-        "CRITICAL RULE: You MUST select ONLY from the exact candidate `id` values provided below. "
-        "Any unknown or invented ID invalidates the response.\n\n"
-        f"Learner level: {profile.level}\n"
-        f"Interests: {', '.join(profile.interests)}\n"
-        f"Quant share target: {profile.quant_share:.2f}\n\n"
-        f"Recent reading summary:\n{notes_block}\n\n"
-        f"Open gaps:\n{gaps_block}\n\n"
-        f"Candidates:\n{cands_block}\n\n"
-        "Return a JSON array of objects, each with keys:\n"
-        '- "id": exact candidate id string from the list above\n'
-        '- "score": number from 0 to 100 (higher = better fit; prioritize open gaps '
-        "and high-value prerequisites)\n"
-        '- "reason": one plain-language sentence explaining why this paper was picked '
-        "(cite gap concept/date if triggered by a gap, and mention 'from your queue' if tagged)\n"
-        "Sort the array from highest score to lowest."
-    )
-
-
-def _validate_ranking_response(data: Any) -> list[dict[str, Any]]:
-    if not isinstance(data, list) or not data:
-        raise ValueError("Expected a non-empty JSON array of ranked items")
-    validated: list[dict[str, Any]] = []
-    for item in data:
-        if not isinstance(item, dict):
-            raise ValueError("Each ranking entry must be an object")
-        pid = item.get("id")
-        score = item.get("score")
-        reason = item.get("reason")
-        if not isinstance(pid, str) or not pid.strip():
-            raise ValueError("Each entry must have a non-empty string 'id'")
-        if isinstance(score, bool) or not isinstance(score, (int, float)):
-            raise ValueError(f"Invalid numeric score for {pid}")
-        if not isinstance(reason, str) or not reason.strip():
-            raise ValueError(f"Missing reason for {pid}")
-        validated.append({"id": pid.strip(), "score": float(score), "reason": reason.strip()})
-    return validated
-
-
-def _select_picks(
-    ranked_entries: list[tuple[Candidate, float, str]],
-    profile: ProfileConfig,
-    open_gaps: list[dict[str, Any]],
-) -> list[Pick]:
-    """Apply FR-RANK-3 & FR-RANK-4 selection rules (deep/skims, lane diversity, quant mix)."""
-    total_needed = profile.daily.deep_count + profile.daily.skim_count
-    if not ranked_entries or total_needed <= 0:
-        return []
-
-    selected: list[tuple[Candidate, float, str]] = []
-    used_ids: set[str] = set()
-    used_lanes: set[str] = set()
-    distinct_lanes_available = {c.lane for c, _, _ in ranked_entries}
-    non_gap_available = any(c.lane != "gap" for c, _, _ in ranked_entries)
-    quant_available = any(is_quant_candidate(c) for c, _, _ in ranked_entries)
-
-    def _pick_first(predicate) -> tuple[Candidate, float, str] | None:
-        for entry in ranked_entries:
-            cand = entry[0]
-            if cand.paper_id in used_ids:
-                continue
-            if predicate(cand):
-                return entry
-        return None
-
-    if profile.daily.deep_count > 0:
-        deep_entry = _pick_first(lambda c: c.lane == "gap") or ranked_entries[0]
-        selected.append(deep_entry)
-        used_ids.add(deep_entry[0].paper_id)
-        used_lanes.add(deep_entry[0].lane)
-
-    while len(selected) < total_needed and len(used_ids) < len(ranked_entries):
-        slots_left = total_needed - len(selected)
-        has_non_gap = any(c.lane != "gap" for c, _, _ in selected)
-        has_quant = any(is_quant_candidate(c) for c, _, _ in selected)
-        need_non_gap = non_gap_available and not has_non_gap and slots_left == 1
-        need_quant = (
-            quant_available
-            and profile.quant_share >= 0.25
-            and not has_quant
-            and total_needed >= 2
-            and slots_left == 1
+    if uncached and llm is not None:
+        payload_items = [
+            {
+                "id": it.item_id,
+                "title": it.title,
+                "excerpt": it.excerpt[: profile.max_excerpt_chars],
+            }
+            for it in uncached
+        ]
+        wrapped = wrap_untrusted_text(
+            "shortlist", json.dumps(payload_items, ensure_ascii=False), max_chars=40000
         )
-        enforce_unique_lane = len(used_lanes) < len(distinct_lanes_available)
+        prompt = (
+            f"{CLASSIFY_INSTRUCTION}\n\n"
+            f"Allowed topics: {json.dumps(profile.topics)}\n\n"
+            f"Items:\n{wrapped}\n\n"
+            'Return JSON: {"items": [{"id": "...", "kind": "...", "topics": ["..."]}]}'
+        )
 
-        entry = None
-        if need_non_gap and need_quant:
-            entry = _pick_first(
-                lambda c, u=enforce_unique_lane: c.lane != "gap"
-                and is_quant_candidate(c)
-                and (not u or c.lane not in used_lanes)
-            )
-        if entry is None and need_non_gap:
-            entry = _pick_first(
-                lambda c, u=enforce_unique_lane: c.lane != "gap"
-                and (not u or c.lane not in used_lanes)
-            )
-        if entry is None and need_quant:
-            entry = _pick_first(
-                lambda c, u=enforce_unique_lane: is_quant_candidate(c)
-                and (not u or c.lane not in used_lanes)
-            )
-        if entry is None and enforce_unique_lane:
-            entry = _pick_first(lambda c: c.lane not in used_lanes)
-        if entry is None:
-            entry = _pick_first(lambda _: True)
-        if entry is None:
-            break
+        def _validate(data: Any) -> list[dict[str, Any]]:
+            if not isinstance(data, dict) or not isinstance(data.get("items"), list):
+                raise ValueError("Missing 'items' list")
+            out: list[dict[str, Any]] = []
+            for row in data["items"]:
+                if not isinstance(row, dict):
+                    raise ValueError("Each item must be an object")
+                if not isinstance(row.get("id"), str):
+                    raise ValueError("Missing string 'id'")
+                if not isinstance(row.get("kind"), str):
+                    raise ValueError("Missing string 'kind'")
+                if not isinstance(row.get("topics"), list):
+                    raise ValueError("Missing list 'topics'")
+                out.append(row)
+            return out
 
-        selected.append(entry)
-        used_ids.add(entry[0].paper_id)
-        used_lanes.add(entry[0].lane)
+        try:
+            classified = llm.complete_json(prompt, _validate, use_lite=True)
+            valid_ids = {it.item_id for it in uncached}
+            for row in classified:
+                iid = row["id"]
+                if iid not in valid_ids:
+                    continue
+                kind = row["kind"].strip().lower()
+                raw_topics = [
+                    t.strip()
+                    for t in row["topics"]
+                    if isinstance(t, str) and t.strip() in allowed_topics
+                ][:3]
+                cache[iid] = {
+                    "kind": kind if kind in _ALLOWED_KINDS else "",
+                    "topics": raw_topics,
+                    "date": today_str,
+                }
+        except LLMError as exc:
+            msg = f"classify_fallback: {str(exc)[:160]}"
+            logger.warning(msg)
+            warnings.append(msg)
+
+    for it in shortlist:
+        entry = cache.get(it.item_id)
+        if not entry:
+            continue
+        if kind_modes.get(it.source_id) == "auto":
+            cand_kind = str(entry.get("kind") or "")
+            if cand_kind in _ALLOWED_KINDS:
+                it.kind = cand_kind
+        cand_topics = [t for t in (entry.get("topics") or []) if t in allowed_topics][:3]
+        if cand_topics:
+            it.topics = cand_topics
+
+    return cache, warnings
+
+
+def _top_neediest_topics(
+    topic_need: dict[str, float], topics_order: list[str], n: int = 3
+) -> list[str]:
+    idx_map = {t: i for i, t in enumerate(topics_order)}
+    ordered = sorted(topic_need.items(), key=lambda kv: (-kv[1], idx_map.get(kv[0], 999)))
+    return [t for t, _ in ordered[:n]]
+
+
+def rank_shortlist(
+    shortlist: list[Item],
+    pre_scores: dict[str, float],
+    profile: ProfileConfig,
+    *,
+    llm: GeminiClient | None,
+    topic_need: dict[str, float],
+    open_threads: list[dict[str, Any]],
+    recent_note_titles: list[str],
+) -> tuple[dict[str, tuple[float, str]], bool, list[str]]:
+    """Run B10.2 rank call, dropping unknown IDs and filling missing IDs with heuristic."""
+    warnings: list[str] = []
+    if not shortlist:
+        return {}, False, warnings
+
+    def _fallback(reason_msg: str) -> tuple[dict[str, tuple[float, str]], bool, list[str]]:
+        logger.warning(reason_msg)
+        warnings.append(reason_msg)
+        scores = {
+            it.item_id: (heuristic_score(pre_scores.get(it.item_id, 0.0)), "")
+            for it in shortlist
+        }
+        return scores, True, warnings
+
+    if llm is None:
+        return _fallback("rank_fallback: no_llm_client")
+
+    neediest = _top_neediest_topics(topic_need, profile.topics, n=3)
+    thread_summary = [
+        {"id": t.get("id"), "concept": t.get("concept"), "type": t.get("type")}
+        for t in open_threads
+    ]
+    cand_payload = [
+        {
+            "id": it.item_id,
+            "title": it.title,
+            "source": it.source_name or it.source_id,
+            "tier": it.tier,
+            "kind": it.kind,
+            "region": it.region,
+            "topics": it.topics,
+            "published": it.published,
+            "lane": it.lane,
+            "reading_minutes": it.reading_minutes,
+            "excerpt": it.excerpt[: profile.max_excerpt_chars],
+        }
+        for it in shortlist
+    ]
+
+    w_threads = wrap_untrusted_text("threads", json.dumps(thread_summary, ensure_ascii=False))
+    w_notes = wrap_untrusted_text(
+        "recent_notes", json.dumps(recent_note_titles[:10], ensure_ascii=False)
+    )
+    w_cands = wrap_untrusted_text(
+        "candidates", json.dumps(cand_payload, ensure_ascii=False), max_chars=50000
+    )
+
+    prompt = (
+        f"{RANK_INSTRUCTION}\n\n"
+        f"Reader interests: {profile.interests}\n"
+        f"Reader level: {profile.level}\n"
+        f"Region target: {json.dumps(profile.region_mix)}\n"
+        f"3 neediest topics: {json.dumps(neediest)}\n"
+        f"Open threads:\n{w_threads}\n"
+        f"Recent note titles:\n{w_notes}\n"
+        f"Candidates:\n{w_cands}\n\n"
+        'Return JSON: {"ranked": [{"id": "...", "score": 0.0, "reason": "..."}]}'
+    )
+
+    def _validate(data: Any) -> list[dict[str, Any]]:
+        if not isinstance(data, dict) or not isinstance(data.get("ranked"), list):
+            raise ValueError("Missing 'ranked' list")
+        out: list[dict[str, Any]] = []
+        for row in data["ranked"]:
+            if not isinstance(row, dict):
+                raise ValueError("Each ranked entry must be an object")
+            if not isinstance(row.get("id"), str):
+                raise ValueError("Missing string 'id'")
+            sc = row.get("score")
+            if isinstance(sc, bool) or not isinstance(sc, (int, float)):
+                raise ValueError("Missing numeric 'score'")
+            if not isinstance(row.get("reason"), str):
+                raise ValueError("Missing string 'reason'")
+            out.append(row)
+        return out
+
+    try:
+        ranked_rows = llm.complete_json(prompt, _validate, use_lite=False)
+    except LLMError as exc:
+        return _fallback(f"rank_fallback: {str(exc)[:160]}")
+
+    valid_ids = {it.item_id for it in shortlist}
+    result: dict[str, tuple[float, str]] = {}
+    dropped_unknown = 0
+    for row in ranked_rows:
+        iid = row["id"]
+        if iid not in valid_ids:
+            dropped_unknown += 1
+            continue
+        if iid in result:
+            continue
+        clipped = min(1.0, max(0.0, float(row["score"])))
+        reason = row["reason"].strip()[:200]
+        result[iid] = (clipped, reason)
+
+    if dropped_unknown:
+        warnings.append(f"rank_dropped_unknown_ids:{dropped_unknown}")
+
+    missing = 0
+    for it in shortlist:
+        if it.item_id not in result:
+            missing += 1
+            result[it.item_id] = (heuristic_score(pre_scores.get(it.item_id, 0.0)), "")
+    if missing:
+        warnings.append(f"rank_filled_missing_ids:{missing}")
+
+    return result, False, warnings
+
+
+def format_why_picked(
+    item: Item,
+    *,
+    is_wildcard: bool = False,
+    threads_by_id: dict[str, dict[str, Any]] | None = None,
+    queued_on: str | None = None,
+    today_str: str = "",
+) -> str:
+    """Exact B9 step 6 + R11 why_picked templates (no LLM)."""
+    if queued_on is not None:
+        base = f"You queued this on {queued_on}."
+    elif item.lane == "thread" and item.triggered_by and threads_by_id:
+        th = threads_by_id.get(item.triggered_by) or {}
+        concept = th.get("concept") or "your thread"
+        created = th.get("created") or today_str
+        base = f"Matches your thread {item.triggered_by} ({concept}) from {created}."
+    elif item.lane == "archive":
+        pt = primary_topic(item.topics) or "finance"
+        base = f"Evergreen piece on {pt}, a topic you have read little of lately."
+    elif item.lane == "research":
+        base = "Recent research from arXiv in your finance categories."
+    elif item.lane == "added":
+        base = f"You added this link on {today_str}."
+    else:
+        sname = item.source_name or item.source_id
+        base = f"New from {sname} ({item.tier} source)."
+
+    if is_wildcard:
+        return f"{base} (wildcard)"
+    return base
+
+
+def _compute_adj_score(
+    item: Item,
+    base_score: float,
+    *,
+    region_share_7d: float | None,
+    target_global: float,
+    region_bonus: float,
+) -> float:
+    if region_share_7d is None or item.region != "global":
+        return base_score
+    if region_share_7d < target_global - 0.05:
+        return base_score + region_bonus
+    if region_share_7d > target_global + 0.05:
+        return base_score - region_bonus
+    return base_score
+
+
+def select_picks(
+    shortlist: list[Item],
+    scores: dict[str, tuple[float, str]],
+    profile: ProfileConfig,
+    *,
+    topic_need: dict[str, float],
+    region_share_7d: float | None,
+    today_str: str,
+    open_threads: list[dict[str, Any]] | None = None,
+    promoted_entries: list[dict[str, Any]] | None = None,
+    llm_degraded: bool = False,
+) -> SelectionResult:
+    """Run exact B9 selection algorithm with R10 (hard constraints on all slots) and R21."""
+    warnings: list[str] = []
+    threads_list = open_threads or []
+    threads_by_id = {str(t.get("id", "")): t for t in threads_list}
+    neediest_3 = set(_top_neediest_topics(topic_need, profile.topics, n=3))
+
+    target_global = profile.region_mix["global"]
+    adj_map: dict[str, float] = {}
+    for it in shortlist:
+        base_s = scores.get(it.item_id, (0.0, ""))[0]
+        adj_map[it.item_id] = _compute_adj_score(
+            it,
+            base_s,
+            region_share_7d=region_share_7d,
+            target_global=target_global,
+            region_bonus=profile.limits.region_bonus,
+        )
+
+    def _sort_key(it: Item) -> tuple[float, str]:
+        return (-adj_map.get(it.item_id, 0.0), it.item_id)
 
     picks: list[Pick] = []
-    for idx, (cand, score, reason) in enumerate(selected):
-        role = "deep" if idx < profile.daily.deep_count else "skim"
-        gap_ids = [cand.triggered_by] if cand.lane == "gap" and cand.triggered_by else []
-        final_why = _ensure_gap_attribution(cand, reason, open_gaps)
-        picks.append(
-            Pick(candidate=cand, role=role, score=score, why_picked=final_why, gap_ids=gap_ids)
+    picked_ids: set[str] = set()
+
+    def _counts(current: list[Pick]) -> tuple[int, int, int]:
+        news_n = sum(1 for p in current if p.item.kind == "news")
+        exp_n = sum(1 for p in current if p.item.tier == "experimental")
+        glob_n = sum(1 for p in current if p.item.region == "global")
+        return news_n, exp_n, glob_n
+
+    def _has_remaining_india(pool: list[Item], used: set[str]) -> bool:
+        return any(it.region == "india" and it.item_id not in used for it in pool)
+
+    def _satisfies_hard(
+        it: Item,
+        current: list[Pick],
+        pool: list[Item],
+        used: set[str],
+    ) -> bool:
+        news_n, exp_n, glob_n = _counts(current)
+        if it.kind == "news" and news_n >= 1:
+            return False
+        if it.tier == "experimental" and exp_n >= 1:
+            return False
+        if it.region == "global" and glob_n >= 1:
+            if _has_remaining_india(pool, used):
+                return False
+        return True
+
+    deep_slots = profile.daily.deep_count
+    skim_slots = profile.daily.skim_count
+    deep_filled = 0
+    skim_filled = 0
+
+    for q in promoted_entries or []:
+        prom = q.get("promote")
+        if prom not in ("deep", "skim"):
+            continue
+        if prom == "deep" and deep_filled >= deep_slots:
+            continue
+        if prom == "skim" and skim_filled >= skim_slots:
+            continue
+        it = Item(
+            item_id=str(q["item_id"]),
+            url=str(q["url"]),
+            title=str(q["title"]),
+            source_id=str(q["source_id"]),
+            published=q.get("published"),
+            excerpt=str(q.get("excerpt") or ""),
+            kind=str(q["kind"]),
+            region=str(q["region"]),
+            tier=str(q["tier"]),
+            access=str(q["access"]),
+            topics=list(q.get("topics") or []),
+            reading_minutes=q.get("reading_minutes"),
+            lane="queue",
+            triggered_by=None,
+            source_name=str(q.get("source_name") or q["source_id"]),
         )
-    return picks
-
-
-def rank_and_select(
-    candidates: list[Candidate],
-    profile: ProfileConfig,
-    open_gaps: list[dict[str, Any]],
-    notes_summary: str = "",
-    llm_client: GeminiClient | None = None,
-    now: datetime | None = None,
-) -> RankingResult:
-    """Pre-filter, rank with Gemini (dropping hallucinated IDs) or fallback, and select picks."""
-    bounded = prefilter_candidates(candidates, profile, max_candidates=40, now=now)
-    if not bounded:
-        return RankingResult(picks=[], llm_used=False, llm_degraded=False, notes=["No candidates"])
-
-    by_id = {c.paper_id: c for c in bounded}
-    dropped_hallucinated: list[str] = []
-    ranked_entries: list[tuple[Candidate, float, str]] = []
-    llm_used = False
-    llm_degraded = False
-    notes: list[str] = []
-
-    if llm_client is not None:
-        prompt = _build_ranking_prompt(bounded, profile, open_gaps, notes_summary)
-        try:
-            raw_ranked = llm_client.complete_json(
-                prompt, _validate_ranking_response, use_lite=False
+        if it.item_id in picked_ids:
+            continue
+        q_date = str(q.get("queued_on") or today_str)
+        why = format_why_picked(it, queued_on=q_date, today_str=today_str)
+        picks.append(
+            Pick(
+                item=it,
+                role=prom,
+                score=1.0,
+                adj_score=1.0,
+                reason="",
+                why_picked=why,
+                is_promoted=True,
             )
-            seen_ids: set[str] = set()
-            for item in raw_ranked:
-                pid = item["id"]
-                if pid not in by_id:
-                    dropped_hallucinated.append(pid)
-                    continue
-                if pid in seen_ids:
-                    continue
-                seen_ids.add(pid)
-                ranked_entries.append((by_id[pid], item["score"], item["reason"]))
+        )
+        picked_ids.add(it.item_id)
+        if prom == "deep":
+            deep_filled += 1
+        else:
+            skim_filled += 1
 
-            if ranked_entries:
-                llm_used = True
-                for cand in bounded:
-                    if cand.paper_id not in seen_ids:
-                        ranked_entries.append(
-                            (
-                                cand,
-                                heuristic_score(cand, profile, now=now),
-                                _default_why_picked(cand, open_gaps),
-                            )
-                        )
-            else:
-                llm_degraded = True
-                notes.append("LLM returned only unknown/hallucinated IDs; used heuristic fallback.")
-        except LLMError as exc:
-            llm_degraded = True
-            notes.append(f"LLM ranking failed ({exc}); used heuristic fallback.")
-
-    if not ranked_entries:
-        ranked_entries = [
-            (cand, heuristic_score(cand, profile, now=now), _default_why_picked(cand, open_gaps))
-            for cand in bounded
+    while deep_filled < deep_slots:
+        eligible = [
+            it
+            for it in shortlist
+            if it.item_id not in picked_ids
+            and it.kind in _DEEP_ELIGIBLE_KINDS
+            and _satisfies_hard(it, picks, shortlist, picked_ids)
         ]
-        ranked_entries.sort(key=lambda item: item[1], reverse=True)
+        if not eligible:
+            break
+        thread_elig = [it for it in eligible if it.lane == "thread"]
+        chosen = sorted(thread_elig or eligible, key=_sort_key)[0]
+        base_s, reason = scores.get(chosen.item_id, (0.0, ""))
+        picks.append(
+            Pick(
+                item=chosen,
+                role="deep",
+                score=base_s,
+                adj_score=adj_map[chosen.item_id],
+                reason=reason,
+                why_picked=format_why_picked(
+                    chosen, threads_by_id=threads_by_id, today_str=today_str
+                ),
+            )
+        )
+        picked_ids.add(chosen.item_id)
+        deep_filled += 1
 
-    picks = _select_picks(ranked_entries, profile, open_gaps)
-    return RankingResult(
-        picks=picks,
-        llm_used=llm_used,
-        llm_degraded=llm_degraded,
-        dropped_hallucinated_ids=dropped_hallucinated,
-        notes=notes,
+    deep_sources = {p.item.source_id for p in picks if p.role == "deep"}
+    if skim_filled < skim_slots:
+        wc_cands = [
+            it
+            for it in shortlist
+            if it.item_id not in picked_ids
+            and it.source_id not in deep_sources
+            and _satisfies_hard(it, picks, shortlist, picked_ids)
+            and (
+                it.lane in ("archive", "research")
+                or (primary_topic(it.topics) in neediest_3)
+            )
+        ]
+        if wc_cands:
+            chosen = sorted(wc_cands, key=_sort_key)[0]
+            base_s, reason = scores.get(chosen.item_id, (0.0, ""))
+            picks.append(
+                Pick(
+                    item=chosen,
+                    role="skim",
+                    score=base_s,
+                    adj_score=adj_map[chosen.item_id],
+                    reason=reason,
+                    why_picked=format_why_picked(
+                        chosen,
+                        is_wildcard=True,
+                        threads_by_id=threads_by_id,
+                        today_str=today_str,
+                    ),
+                    is_wildcard=True,
+                )
+            )
+            picked_ids.add(chosen.item_id)
+            skim_filled += 1
+
+    while skim_filled < skim_slots:
+        hard_ok = [
+            it
+            for it in shortlist
+            if it.item_id not in picked_ids
+            and _satisfies_hard(it, picks, shortlist, picked_ids)
+        ]
+        if not hard_ok:
+            break
+
+        picked_topics = {
+            primary_topic(p.item.topics)
+            for p in picks
+            if primary_topic(p.item.topics) is not None
+        }
+        picked_sources = {p.item.source_id for p in picks}
+
+        tier1 = [
+            it
+            for it in hard_ok
+            if (primary_topic(it.topics) not in picked_topics)
+            and (it.source_id not in picked_sources)
+        ]
+        tier2 = [it for it in hard_ok if it.source_id not in picked_sources]
+        pool_for_slot = tier1 or tier2 or hard_ok
+        chosen = sorted(pool_for_slot, key=_sort_key)[0]
+        base_s, reason = scores.get(chosen.item_id, (0.0, ""))
+        picks.append(
+            Pick(
+                item=chosen,
+                role="skim",
+                score=base_s,
+                adj_score=adj_map[chosen.item_id],
+                reason=reason,
+                why_picked=format_why_picked(
+                    chosen, threads_by_id=threads_by_id, today_str=today_str
+                ),
+            )
+        )
+        picked_ids.add(chosen.item_id)
+        skim_filled += 1
+
+    thread_cands = [it for it in shortlist if it.lane == "thread"]
+    non_thread_cands = [it for it in shortlist if it.lane != "thread"]
+    non_promoted_skims = [p for p in picks if p.role == "skim" and not p.is_promoted]
+
+    if threads_list and thread_cands and not any(p.item.lane == "thread" for p in picks):
+        if non_promoted_skims:
+            worst_skim = min(non_promoted_skims, key=lambda p: (p.adj_score, p.item.item_id))
+            remaining_picks = [p for p in picks if p is not worst_skim]
+            rem_ids = {p.item.item_id for p in remaining_picks}
+            repl_cands = [
+                it
+                for it in thread_cands
+                if it.item_id not in rem_ids
+                and _satisfies_hard(it, remaining_picks, shortlist, rem_ids)
+            ]
+            if repl_cands:
+                best = sorted(repl_cands, key=_sort_key)[0]
+                base_s, reason = scores.get(best.item_id, (0.0, ""))
+                idx = picks.index(worst_skim)
+                picks[idx] = Pick(
+                    item=best,
+                    role="skim",
+                    score=base_s,
+                    adj_score=adj_map[best.item_id],
+                    reason=reason,
+                    why_picked=format_why_picked(
+                        best,
+                        is_wildcard=worst_skim.is_wildcard,
+                        threads_by_id=threads_by_id,
+                        today_str=today_str,
+                    ),
+                    is_wildcard=worst_skim.is_wildcard,
+                )
+
+    elif picks and all(p.item.lane == "thread" for p in picks) and non_thread_cands:
+        if non_promoted_skims:
+            worst_skim = min(non_promoted_skims, key=lambda p: (p.adj_score, p.item.item_id))
+            remaining_picks = [p for p in picks if p is not worst_skim]
+            rem_ids = {p.item.item_id for p in remaining_picks}
+            repl_cands = [
+                it
+                for it in non_thread_cands
+                if it.item_id not in rem_ids
+                and _satisfies_hard(it, remaining_picks, shortlist, rem_ids)
+            ]
+            if repl_cands:
+                best = sorted(repl_cands, key=_sort_key)[0]
+                base_s, reason = scores.get(best.item_id, (0.0, ""))
+                idx = picks.index(worst_skim)
+                picks[idx] = Pick(
+                    item=best,
+                    role="skim",
+                    score=base_s,
+                    adj_score=adj_map[best.item_id],
+                    reason=reason,
+                    why_picked=format_why_picked(
+                        best,
+                        is_wildcard=worst_skim.is_wildcard,
+                        threads_by_id=threads_by_id,
+                        today_str=today_str,
+                    ),
+                    is_wildcard=worst_skim.is_wildcard,
+                )
+
+    has_global_cand = any(it.region == "global" for it in shortlist)
+    global_picked = sum(1 for p in picks if p.item.region == "global")
+    global_under_target = (
+        region_share_7d is not None and region_share_7d < target_global - 0.05
     )
+    if (global_under_target or not has_global_cand) and global_picked == 0 and picks:
+        warnings.append("global_shortfall")
+
+    if not picks:
+        warnings.append("zero_picks_selected")
+
+    return SelectionResult(picks=picks, warnings=warnings, llm_degraded=llm_degraded)

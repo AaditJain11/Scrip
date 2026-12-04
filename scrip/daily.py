@@ -1,342 +1,332 @@
-"""Daily Scout orchestrator (v1): expire -> retry -> stale -> gather -> rank -> issues."""
+"""Scrip daily pipeline — Milestone F2 implements --dry-run (B13.2 steps 1 to 9)."""
 
 from __future__ import annotations
 
 import argparse
 import json
 import os
-import sys
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from scrip.candidates import gather_candidates
-from scrip.config import ConfigError, ProfileConfig, load_profile
-from scrip.expiry import expire_overdue_picks
-from scrip.gaps import mark_stale_gaps, retry_pending_extractions
-from scrip.issues import (
-    GitHubClient,
-    build_issue_title,
-    create_pick_issues_idempotent,
-    list_open_pick_paper_ids,
-    open_error_issue,
-    render_pick_issue_body,
-)
+from scrip.candidates import gather_f2_lanes, prefilter_candidates
+from scrip.config import ProfileConfig, load_profile, load_sources
 from scrip.llm import GeminiClient, LLMModelUnavailableError
-from scrip.models import Candidate
-from scrip.ranker import Pick, rank_and_select
-from scrip.sources.arxiv import ArxivClient
-from scrip.sources.s2 import SemanticScholarClient
-from scrip.store import read_json, write_json_atomic
+from scrip.ranker import Pick, classify_shortlist, rank_shortlist, select_picks
+from scrip.store import read_json
+from scrip.topics import clean_expired_steering, compute_region_share_7d, compute_topic_need
 
 
-def _recent_note_titles(notes_dir: Path, limit: int = 10) -> str:
-    if not notes_dir.exists():
-        return ""
-    files = sorted(
-        (p for p in notes_dir.glob("*.md") if p.is_file()),
-        key=lambda p: p.name,
-        reverse=True,
-    )[:limit]
-    return "\n".join(f"- {p.stem}" for p in files)
-
-
-def _append_daily_stats(
-    stats_path: Path,
-    run_date: str,
-    picks_count: int,
-    lane_counts: dict[str, int],
-) -> None:
-    stats = read_json(stats_path, default=[])
-    if not isinstance(stats, list):
-        stats = []
-    existing = next((row for row in stats if row.get("date") == run_date), None)
-    entry = {
-        "date": run_date,
-        "picks": picks_count,
-        "notes": int(existing.get("notes", 0)) if existing else 0,
-        "expired": int(existing.get("expired", 0)) if existing else 0,
-        "skipped": int(existing.get("skipped", 0)) if existing else 0,
-        "lanes": lane_counts,
-    }
-    stats = [row for row in stats if row.get("date") != run_date]
-    stats.append(entry)
-    write_json_atomic(stats_path, stats)
-
-
-def merge_promoted_picks(
-    ranked_picks: list[Pick],
-    queue_records: list[dict[str, Any]],
+def render_issue_preview(
+    pick: Pick,
     profile: ProfileConfig,
-) -> tuple[list[Pick], list[str]]:
-    """A3: give promoted queue items guaranteed slots (skim by default, or deep)."""
-    promoted_rows = [r for r in queue_records if r.get("promoted") and r.get("paper_id")]
-    if not promoted_rows:
-        return ranked_picks, []
-
-    deep_slots = profile.daily.deep_count
-    skim_slots = profile.daily.skim_count
-
-    promoted_deeps: list[Pick] = []
-    promoted_skims: list[Pick] = []
-    used_ids: set[str] = set()
-
-    for row in promoted_rows:
-        pid = str(row["paper_id"])
-        role = "deep" if str(row.get("promoted_role") or "skim").lower() == "deep" else "skim"
-        cand = Candidate(
-            paper_id=pid,
-            source="queue",
-            title=str(row.get("title") or pid),
-            authors=list(row.get("authors") or []),
-            abstract=str(row.get("abstract") or ""),
-            published=str(row.get("queued_date") or ""),
-            venue="from your queue",
-            citation_count=int(row.get("citation_count") or 0),
-            url=str(row.get("url") or ""),
-            categories=list(row.get("categories") or []),
-            lane=str(row.get("lane") or "niche"),
-            triggered_by="promoted",
-            tldr="from your queue",
-        )
-        pick = Pick(
-            candidate=cand,
-            role=role,
-            score=100.0,
-            why_picked=f"Promoted from your queue via `/promote` as a {role} read.",
-            gap_ids=[],
-        )
-        if role == "deep" and len(promoted_deeps) < deep_slots:
-            promoted_deeps.append(pick)
-            used_ids.add(pid)
-        elif len(promoted_skims) < skim_slots:
-            pick.role = "skim"
-            promoted_skims.append(pick)
-            used_ids.add(pid)
-
-    remaining_deeps = [
-        p for p in ranked_picks if p.role == "deep" and p.candidate.paper_id not in used_ids
-    ]
-    remaining_skims = [
-        p for p in ranked_picks if p.role == "skim" and p.candidate.paper_id not in used_ids
-    ]
-
-    final_deeps = (promoted_deeps + remaining_deeps)[:deep_slots]
-    final_skims = (promoted_skims + remaining_skims)[:skim_slots]
-    return final_deeps + final_skims, list(used_ids)
-
-
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Run Scout daily pick pipeline.")
-    parser.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="Gather and rank candidates without creating issues or mutating state.",
+    *,
+    today_str: str,
+    llm_degraded: bool,
+    open_threads: list[dict[str, Any]],
+    recent_note_titles: list[str],
+) -> str:
+    """Render a B11.1 + B11.4 issue body preview (no GitHub API calls)."""
+    it = pick.item
+    exp_days = (
+        profile.daily.deep_expiry_days if pick.role == "deep" else profile.daily.skim_expiry_days
     )
-    args = parser.parse_args(argv)
+    today_dt = datetime.strptime(today_str, "%Y-%m-%d").replace(tzinfo=UTC)
+    expires_on = (today_dt + timedelta(days=exp_days)).strftime("%Y-%m-%d")
 
-    repo = os.environ.get("GITHUB_REPOSITORY", "")
-    gh_token = os.environ.get("GITHUB_TOKEN", "")
-    gh_client = GitHubClient(repo=repo, token=gh_token) if (repo and gh_token) else None
+    reading_str = f"{it.reading_minutes} min" if it.reading_minutes is not None else "unknown"
+    topics_str = ", ".join(it.topics) if it.topics else "none"
+    sname = it.source_name or it.source_id
 
-    try:
-        profile = load_profile("profile.yaml")
-    except ConfigError as exc:
-        print(f"CONFIG ERROR: {exc}", file=sys.stderr)
-        if gh_client is not None and not args.dry_run:
-            open_error_issue(gh_client, "Invalid profile.yaml", str(exc))
-        return 1
+    lines = [
+        f"**Source:** {sname} · **Published:** {it.published or 'unknown'} "
+        f"· **Kind:** {it.kind} · **Region:** {it.region} · **Tier:** {it.tier}",
+        f"**Access:** {it.access} · **Reading time:** {reading_str} · **Topics:** {topics_str}",
+        "",
+        f"**Read:** {it.url}",
+        "",
+        f"> {it.excerpt}",
+    ]
+    if it.access == "unknown":
+        lines.append("_Access not verified._")
+    if it.tier == "experimental":
+        lines.append("_Experimental source: treat with care._")
+    if it.thin_excerpt:
+        lines.append("_Short excerpt: the source gave little text._")
+
+    lines.append("")
+    lines.append(f"**Why picked:** {pick.why_picked}")
+    if not llm_degraded and pick.reason:
+        lines.append(f"**Why it may interest you:** {pick.reason}")
+
+    lines.append("")
+    lines.append("**Related open threads:**")
+    if it.triggered_by:
+        th_map = {str(t.get("id", "")): t for t in open_threads}
+        concept = (th_map.get(it.triggered_by) or {}).get("concept", "")
+        lines.append(f"- {it.triggered_by}: {concept}")
+    else:
+        lines.append("None")
+
+    threads_hdr = (
+        ", ".join(f"{t.get('id')}: {t.get('concept')}" for t in open_threads[:5])
+        if open_threads
+        else "none"
+    )
+    notes_hdr = "; ".join(recent_note_titles[:5]) if recent_note_titles else "none"
+    header = (
+        f"Title: {it.title}\n"
+        f"Source: {sname}\n"
+        f"Link: {it.url}\n"
+        f"Excerpt: {it.excerpt}\n"
+        f"Why Scrip picked it: {pick.why_picked}\n"
+        f"My open threads: {threads_hdr}\n"
+        f"What I read recently: {notes_hdr}"
+    )
+    footer = (
+        "Explain mechanisms and context. Do not recommend buying or selling anything "
+        "and do not give investment advice. Do not restate the excerpt back to me."
+    )
+    stances = [
+        (
+            "Explain my gap",
+            "Explain, for someone who follows markets casually but is not a professional, "
+            "the concepts in my open threads that this piece touches. Start from the mechanism. "
+            "Then ask me 3 questions to check I understood.",
+        ),
+        (
+            "Challenge my understanding",
+            "Ask me to explain this piece back in my own words, one question at a time. "
+            "After each answer, say what is missing or wrong, then ask the next question. "
+            "Stop after 5 questions.",
+        ),
+        (
+            "Connect to my past notes",
+            "Relate this piece to the note titles above: what does it confirm, contradict or "
+            "extend? Name the specific earlier piece. If none relates, say so.",
+        ),
+    ]
+    lines.append("")
+    lines.append("<details><summary>Chat prompt (paste into your LLM)</summary>")
+    lines.append("")
+    for label, stance_text in stances:
+        lines.append(f"**{label}**")
+        lines.append("```")
+        lines.append(header)
+        lines.append("")
+        lines.append(stance_text)
+        lines.append("")
+        lines.append(footer)
+        lines.append("```")
+        lines.append("")
+    lines.append("</details>")
+    lines.append("")
+    lines.append("---")
+    lines.append("Reply with a comment in this shape, or reply `skip`, `later` or `no gaps`:")
+    lines.append("")
+    lines.append("## Understood")
+    lines.append("...")
+    lines.append("")
+    lines.append("## Gaps")
+    lines.append("- ...")
+    lines.append("")
+    lines.append("_For learning only; not investment advice. Content belongs to its publisher._")
+
+    meta = {
+        "item_id": it.item_id,
+        "title": it.title,
+        "url": it.url,
+        "source_id": it.source_id,
+        "source_name": sname,
+        "kind": it.kind,
+        "region": it.region,
+        "tier": it.tier,
+        "access": it.access,
+        "topics": it.topics,
+        "lane": it.lane,
+        "role": pick.role,
+        "pick_date": today_str,
+        "expires_on": expires_on,
+        "thread_ids": [it.triggered_by] if it.triggered_by else [],
+        "why_picked": pick.why_picked,
+        "excerpt": it.excerpt,
+    }
+    lines.append(f"<!-- scrip:meta {json.dumps(meta, ensure_ascii=False)} -->")
+    return "\n".join(lines)
+
+
+def run_daily_dry_run(
+    *,
+    root: str | Path = ".",
+    now: datetime | None = None,
+    llm_client: GeminiClient | None = None,
+) -> dict[str, Any]:
+    """Execute B13.2 steps 1–9 in dry-run mode (creates no issues, writes no files)."""
+    base = Path(root)
+    profile = load_profile(base / "profile.yaml")
+    sources = load_sources(base / "sources.yaml", allowed_topics=profile.topics)
 
     tz = ZoneInfo(profile.timezone)
-    now_local = datetime.now(tz)
-    today_date = now_local.date()
-    today_str = today_date.isoformat()
+    ref_now = (now or datetime.now(UTC)).astimezone(tz)
+    today_str = ref_now.strftime("%Y-%m-%d")
 
-    # M6: Step 1 — expire overdue open pick issues BEFORE gathering candidates
-    expired_issues: list[int] = []
-    open_pick_ids: set[str] = set()
-    if gh_client is not None:
-        exp_res = expire_overdue_picks(
+    steering = clean_expired_steering(
+        read_json(base / "steering.json", default={"more": {}, "mute": {}}),
+        today_str,
+    )
+    seen = read_json(base / "seen.json", default={})
+    queue = read_json(base / "queue.json", default=[])
+    stats = read_json(base / "stats.json", default={"days": {}})
+    topics_cache = read_json(base / "topics.json", default={})
+    source_state = read_json(base / "source_state.json", default={})
+    threads = read_json(base / "threads.json", default=[])
+    open_threads = [t for t in threads if t.get("status") in ("open", "stale")]
+
+    warnings: list[str] = []
+    llm = llm_client or GeminiClient(
+        api_key=os.environ.get("GEMINI_API_KEY"),
+        config=profile.llm,
+    )
+    llm_degraded = False
+    try:
+        llm.verify_models()
+    except LLMModelUnavailableError as exc:
+        llm_degraded = True
+        llm = None
+        warnings.append(f"verify_models_degraded: {str(exc)[:160]}")
+
+    gather = gather_f2_lanes(
+        profile,
+        sources,
+        source_state=source_state,
+        seen=seen,
+        queue=queue,
+        steering=steering,
+        today_str=today_str,
+        now=ref_now.astimezone(UTC),
+    )
+    warnings.extend(gather.warnings)
+
+    topic_need = compute_topic_need(
+        stats,
+        profile.topics,
+        steering,
+        today_str,
+        topic_window_days=profile.limits.topic_window_days,
+    )
+    region_share_7d = compute_region_share_7d(
+        stats,
+        today_str,
+        region_window_days=profile.limits.region_window_days,
+    )
+
+    shortlist, pre_scores = prefilter_candidates(
+        gather.lanes,
+        profile,
+        today_str=today_str,
+        topic_need=topic_need,
+    )
+
+    _, cls_warnings = classify_shortlist(
+        shortlist,
+        profile,
+        sources,
+        llm=llm,
+        topics_cache=topics_cache,
+        today_str=today_str,
+    )
+    warnings.extend(cls_warnings)
+
+    scores, rank_degraded, rank_warnings = rank_shortlist(
+        shortlist,
+        pre_scores,
+        profile,
+        llm=llm,
+        topic_need=topic_need,
+        open_threads=open_threads,
+        recent_note_titles=[],
+    )
+    llm_degraded = llm_degraded or rank_degraded
+    warnings.extend(rank_warnings)
+
+    promoted = [q for q in queue if q.get("promote") in ("deep", "skim")]
+    sel = select_picks(
+        shortlist,
+        scores,
+        profile,
+        topic_need=topic_need,
+        region_share_7d=region_share_7d,
+        today_str=today_str,
+        open_threads=open_threads,
+        promoted_entries=promoted,
+        llm_degraded=llm_degraded,
+    )
+    warnings.extend(sel.warnings)
+
+    preview = (
+        render_issue_preview(
+            sel.picks[0],
             profile,
-            gh_client,
-            today=today_date,
-            repo_root=Path("."),
-            dry_run=args.dry_run,
+            today_str=today_str,
+            llm_degraded=llm_degraded,
+            open_threads=open_threads,
+            recent_note_titles=[],
         )
-        expired_issues = exp_res.expired_issues
-        open_pick_ids = list_open_pick_paper_ids(gh_client) - set(exp_res.expired_paper_ids)
-
-    llm_client: GeminiClient | None = None
-    gemini_key = os.environ.get("GEMINI_API_KEY")
-    model_check_error: str | None = None
-    if gemini_key:
-        candidate_llm = GeminiClient(api_key=gemini_key, config=profile.llm)
-        try:
-            candidate_llm.verify_models()
-            llm_client = candidate_llm
-        except LLMModelUnavailableError as exc:
-            model_check_error = str(exc)
-            print(f"LLM MODEL CHECK FAILED: {exc}", file=sys.stderr)
-            if gh_client is not None and not args.dry_run:
-                open_error_issue(gh_client, "Gemini model check failed", str(exc))
-            return 1
-
-    # M5: Step 2 — retry pending extractions (skipped in dry-run)
-    retried_notes: list[str] = []
-    if not args.dry_run:
-        retried_notes = retry_pending_extractions(
-            notes_dir=Path("notes"),
-            gaps_path=Path("gaps.json"),
-            llm_client=llm_client,
-            today=today_date,
-        )
-
-    gaps = read_json("gaps.json", default=[])
-    if not isinstance(gaps, list):
-        gaps = []
-    seen = read_json("seen.json", default=[])
-    queue = read_json("queue.json", default=[])
-    if not isinstance(queue, list):
-        queue = []
-
-    stale_gaps = mark_stale_gaps(gaps, today_date)
-
-    arxiv_client = ArxivClient()
-    s2_client = SemanticScholarClient(api_key=os.environ.get("S2_API_KEY"))
-
-    gather_res = gather_candidates(
-        profile=profile,
-        seen_records=seen,
-        queue_records=queue,
-        arxiv_client=arxiv_client,
-        s2_client=s2_client,
-        notes_dir="notes",
-        now=now_local,
-        gaps=gaps,
-        open_pick_ids=open_pick_ids,
+        if sel.picks
+        else "(no picks selected)"
     )
 
-    if not gather_res.candidates and not any(r.get("promoted") for r in queue):
-        msg = f"No candidates gathered on {today_str}. Failures: {gather_res.failures}"
-        print(msg, file=sys.stderr)
-        if gh_client is not None and not args.dry_run and gather_res.failures:
-            open_error_issue(gh_client, f"No candidates on {today_str}", msg)
-        return 1 if gather_res.failures else 0
-
-    notes_summary = _recent_note_titles(Path("notes"))
-    ranking = rank_and_select(
-        candidates=gather_res.candidates,
-        profile=profile,
-        open_gaps=gaps,
-        notes_summary=notes_summary,
-        llm_client=llm_client,
-        now=now_local,
-    )
-
-    final_picks, promoted_used_ids = merge_promoted_picks(ranking.picks, queue, profile)
-
-    gaps_by_id = {str(g.get("id")): g for g in gaps}
-    for pick in final_picks:
-        if pick.candidate.lane == "gap" and pick.candidate.triggered_by:
-            gap = gaps_by_id.get(pick.candidate.triggered_by)
-            if gap is not None:
-                triggered = list(gap.get("picks_triggered") or [])
-                if pick.candidate.paper_id not in triggered:
-                    triggered.append(pick.candidate.paper_id)
-                gap["picks_triggered"] = triggered
-                gap["boosted"] = False
-
-    run_log: dict[str, Any] = {
+    return {
         "date": today_str,
-        "dry_run": args.dry_run,
-        "models": {"ranker": profile.llm.model, "lite": profile.llm.lite_model},
-        "expired_issues": expired_issues,
-        "retried_pending_notes": retried_notes,
-        "promoted_picked_ids": promoted_used_ids,
-        "gaps_searched": gather_res.gaps_searched,
-        "stale_gap_ids": [g.get("id") for g in stale_gaps],
-        "total_candidates": len(gather_res.candidates),
-        "lane_counts": gather_res.lane_counts,
-        "s2_calls_used": gather_res.s2_calls_used,
-        "s2_calls_skipped": gather_res.s2_calls_skipped,
-        "api_failures": gather_res.failures,
-        "llm_used": ranking.llm_used,
-        "llm_degraded": ranking.llm_degraded,
-        "llm_calls_used": llm_client.calls_used if llm_client else 0,
-        "dropped_hallucinated_ids": ranking.dropped_hallucinated_ids,
-        "ranking_notes": ranking.notes,
-        "model_check_error": model_check_error,
+        "lane_counts": {k: len(v) for k, v in gather.lanes.items()},
+        "prefilter_count": len(shortlist),
+        "llm_calls": llm.calls_used if llm is not None else 0,
+        "llm_degraded": llm_degraded,
+        "region_share_7d": region_share_7d,
+        "warnings": warnings,
         "picks": [
             {
                 "role": p.role,
-                "paper_id": p.candidate.paper_id,
-                "lane": p.candidate.lane,
-                "triggered_by": p.candidate.triggered_by,
-                "score": p.score,
-                "title": p.candidate.title,
+                "item_id": p.item.item_id,
+                "title": p.item.title,
+                "url": p.item.url,
+                "source_id": p.item.source_id,
+                "kind": p.item.kind,
+                "region": p.item.region,
+                "tier": p.item.tier,
+                "lane": p.item.lane,
+                "topics": p.item.topics,
+                "score": round(p.score, 4),
+                "adj_score": round(p.adj_score, 4),
+                "is_wildcard": p.is_wildcard,
                 "why_picked": p.why_picked,
-                "url": p.candidate.url,
+                "reason": p.reason,
             }
-            for p in final_picks
+            for p in sel.picks
         ],
+        "issue_preview": preview,
     }
 
-    if args.dry_run:
-        print("=== SCOUT DAILY DRY-RUN START ===")
-        print(json.dumps(run_log, indent=2, ensure_ascii=False))
-        print("=== SCOUT DAILY DRY-RUN END ===")
-        if final_picks:
-            preview = render_pick_issue_body(
-                final_picks[0],
-                pick_date=today_date,
-                profile=profile,
-                open_gaps=gaps,
-                notes_summary=notes_summary,
-                stale_gaps=stale_gaps,
-            )
-            print("\n=== SAMPLE DEEP ISSUE PREVIEW ===")
-            print(f"TITLE: {build_issue_title(final_picks[0])}\n")
-            print(preview[:1800])
-        return 0
 
-    if gh_client is None:
-        print(
-            "ERROR: GITHUB_REPOSITORY and GITHUB_TOKEN are required for non-dry-run.",
-            file=sys.stderr,
-        )
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Scrip daily reading pipeline")
+    parser.add_argument("--dry-run", action="store_true", help="Run steps 1-9 without side effects")
+    parser.add_argument("--root", default=".", help="Repository root directory")
+    args = parser.parse_args(argv)
+
+    if not args.dry_run:
+        print("Live daily issue creation is scheduled for Milestone F3. Use --dry-run in F2.")
         return 1
 
-    created, skipped = create_pick_issues_idempotent(
-        picks=final_picks,
-        pick_date=today_date,
-        profile=profile,
-        open_gaps=gaps,
-        gh_client=gh_client,
-        notes_summary=notes_summary,
-        stale_gaps=stale_gaps,
-    )
-    run_log["issues_created"] = [i.get("number") for i in created]
-    run_log["issues_skipped_duplicate"] = skipped
-
-    # Remove promoted items from queue.json once picked
-    if promoted_used_ids:
-        updated_queue = [r for r in queue if r.get("paper_id") not in set(promoted_used_ids)]
-        write_json_atomic(Path("queue.json"), updated_queue)
-
-    pick_lanes: dict[str, int] = {}
-    for p in final_picks:
-        pick_lanes[p.candidate.lane] = pick_lanes.get(p.candidate.lane, 0) + 1
-
-    write_json_atomic(Path("gaps.json"), gaps)
-    write_json_atomic(Path("runs") / f"{today_str}.log.json", run_log)
-    _append_daily_stats(Path("stats.json"), today_str, len(created), pick_lanes)
-
-    print(
-        f"Expired {len(expired_issues)} issue(s). "
-        f"Created {len(created)} pick issues (skipped {len(skipped)} duplicates). "
-        f"Gaps searched: {gather_res.gaps_searched}."
-    )
+    res = run_daily_dry_run(root=args.root)
+    summary = {k: v for k, v in res.items() if k != "issue_preview"}
+    print("=== SCRIP DAILY DRY-RUN START ===")
+    print(json.dumps(summary, indent=2, ensure_ascii=False))
+    print("")
+    print("--- ISSUE BODY PREVIEW (PICK 1) ---")
+    print(res["issue_preview"])
+    print("=== SCRIP DAILY DRY-RUN END ===")
     return 0
 
 

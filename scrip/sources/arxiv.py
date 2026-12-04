@@ -1,17 +1,18 @@
-"""arXiv Atom API client with rate limiting, Retry-After backoff, and per-run caching."""
+"""arXiv Atom API client with defusedxml parsing, categories filter, and Scrip UA (R17, R18)."""
 
 from __future__ import annotations
 
 import re
 import time
 import urllib.parse
-import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from datetime import UTC, datetime
 
 import requests
+from defusedxml import ElementTree as ET
 
 from scrip.models import Candidate
+from scrip.sources.http import build_user_agent
 
 ARXIV_API_URL = "https://export.arxiv.org/api/query"
 ATOM_NS = "{http://www.w3.org/2005/Atom}"
@@ -35,9 +36,9 @@ def extract_arxiv_id(raw_id_or_url: str) -> str:
 
 
 def parse_arxiv_feed(
-    xml_text: str, lane: str = "niche", triggered_by: str | None = None
+    xml_text: str, lane: str = "research", triggered_by: str | None = None
 ) -> list[Candidate]:
-    """Parse an arXiv Atom XML response into Candidate objects."""
+    """Parse an arXiv Atom XML response safely with defusedxml (R17)."""
     root = ET.fromstring(xml_text)
     candidates: list[Candidate] = []
 
@@ -96,16 +97,18 @@ def _parse_retry_after(headers: object, default_sec: float) -> float:
 
 
 class ArxivClient:
-    """Rate-limited, cached arXiv API client."""
+    """Rate-limited, cached arXiv API client using Scrip User-Agent (R18)."""
 
     def __init__(
         self,
+        owner_github_username: str = "AaditJain11",
         session: requests.Session | None = None,
         min_interval_sec: float = 3.0,
         max_retries: int = 4,
         sleep_fn: Callable[[float], None] = time.sleep,
         clock_fn: Callable[[], float] = time.monotonic,
     ) -> None:
+        self.user_agent = build_user_agent(owner_github_username)
         self.session = session or requests.Session()
         self.min_interval_sec = min_interval_sec
         self.max_retries = max_retries
@@ -134,7 +137,7 @@ class ArxivClient:
                 resp = self.session.get(
                     ARXIV_API_URL,
                     params=params,
-                    headers={"User-Agent": "ScoutResearchAgent/0.1 (mailto:noreply@github.com)"},
+                    headers={"User-Agent": self.user_agent},
                     timeout=30,
                 )
                 if resp.status_code in (429, 500, 502, 503, 504):
@@ -154,10 +157,10 @@ class ArxivClient:
         self,
         categories: list[str],
         keywords: list[str] | None = None,
-        max_results: int = 60,
+        max_results: int = 30,
         days: int = 7,
         now: datetime | None = None,
-        lane: str = "niche",
+        lane: str = "research",
         fetch_size: int = 60,
     ) -> list[Candidate]:
         """Fetch recent arXiv papers in `categories`, filtered by `days` and optional `keywords`."""
@@ -203,15 +206,22 @@ class ArxivClient:
         self,
         query: str,
         max_results: int = 10,
-        lane: str = "gap",
+        lane: str = "thread",
         triggered_by: str | None = None,
+        categories: list[str] | None = None,
     ) -> list[Candidate]:
-        """Run a general arXiv search query."""
-        if not query.strip():
+        """Run an arXiv search query, optionally restricted to `categories` (R18)."""
+        cleaned = query.strip()
+        if not cleaned:
             return []
+        if categories:
+            cat_expr = " OR ".join(f"cat:{c}" for c in categories)
+            expr = f"({cat_expr}) AND all:{cleaned}"
+        else:
+            expr = f"all:{cleaned}"
         xml_text = self._get_xml(
             {
-                "search_query": f"all:{query.strip()}",
+                "search_query": expr,
                 "sortBy": "relevance",
                 "sortOrder": "descending",
                 "start": 0,
@@ -220,7 +230,7 @@ class ArxivClient:
         )
         return parse_arxiv_feed(xml_text, lane=lane, triggered_by=triggered_by)
 
-    def get_by_id(self, arxiv_id: str, lane: str = "byo") -> Candidate | None:
+    def get_by_id(self, arxiv_id: str, lane: str = "added") -> Candidate | None:
         """Fetch a single paper by arXiv ID."""
         clean_id = extract_arxiv_id(arxiv_id)
         if not clean_id:
