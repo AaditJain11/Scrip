@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from scrip.config import ProfileConfig, SourceConfig
-from scrip.llm import GeminiClient, LLMError, wrap_untrusted_text
+from scrip.llm import GeminiClient, LLMBudgetExceededError, LLMError, wrap_untrusted_text
 from scrip.models import Item
 from scrip.topics import primary_topic, prune_topics_cache
 
@@ -173,7 +173,9 @@ def rank_shortlist(
 
     def _fallback(reason_msg: str) -> tuple[dict[str, tuple[float, str]], bool, list[str]]:
         logger.warning(reason_msg)
-        warnings.append(reason_msg)
+        warnings.append("rank_fallback: heuristic")
+        if reason_msg != "rank_fallback: heuristic":
+            warnings.append(reason_msg)
         scores = {
             it.item_id: (heuristic_score(pre_scores.get(it.item_id, 0.0)), "")
             for it in shortlist
@@ -181,7 +183,7 @@ def rank_shortlist(
         return scores, True, warnings
 
     if llm is None:
-        return _fallback("rank_fallback: no_llm_client")
+        return _fallback("rank_fallback: heuristic")
 
     neediest = _top_neediest_topics(topic_need, profile.topics, n=3)
     thread_summary = [
@@ -244,8 +246,17 @@ def rank_shortlist(
 
     try:
         ranked_rows = llm.complete_json(prompt, _validate, use_lite=False)
-    except LLMError as exc:
-        return _fallback(f"rank_fallback: {str(exc)[:160]}")
+    except LLMBudgetExceededError as exc:
+        return _fallback(f"rank_budget_exhausted: {str(exc)[:160]}")
+    except LLMError as main_exc:
+        logger.warning("Main rank model failed, retrying once on lite_model: %s", main_exc)
+        try:
+            ranked_rows = llm.complete_json(prompt, _validate, use_lite=True)
+            warnings.append("rank_fallback: lite_model")
+        except LLMError as lite_exc:
+            return _fallback(
+                f"rank_main_and_lite_failed: {str(main_exc)[:80]} | {str(lite_exc)[:80]}"
+            )
 
     valid_ids = {it.item_id for it in shortlist}
     result: dict[str, tuple[float, str]] = {}

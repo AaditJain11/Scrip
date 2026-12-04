@@ -128,5 +128,64 @@ class TestLLMCalls(unittest.TestCase):
         self.assertTrue(any("rank_fallback" in w for w in warnings))
 
 
+    def test_r22_rank_falls_back_to_lite_model_and_counts_logical_calls(self) -> None:
+        session = MagicMock()
+        # 4 HTTP 503 failures on main model, then 200 on lite_model retry
+        session.post.side_effect = [
+            MagicMock(status_code=503, headers={}),
+            MagicMock(status_code=503, headers={}),
+            MagicMock(status_code=503, headers={}),
+            MagicMock(status_code=503, headers={}),
+            _mock_resp({"ranked": [{"id": "real1", "score": 0.84, "reason": "Lite ranked."}]}),
+        ]
+        llm = GeminiClient(
+            api_key="AQ.test",
+            config=self.profile.llm,
+            session=session,
+            max_http_retries=4,
+            sleep_fn=lambda _: None,
+        )
+        scores, degraded, warnings = rank_shortlist(
+            [self._mk("real1")],
+            {"real1": 0.6},
+            self.profile,
+            llm=llm,
+            topic_need={"macro-economy": 1.0},
+            open_threads=[],
+            recent_note_titles=[],
+        )
+        self.assertFalse(degraded)
+        self.assertEqual(llm.calls_used, 2)
+        self.assertAlmostEqual(scores["real1"][0], 0.84)
+        self.assertIn("rank_fallback: lite_model", warnings)
+        # Verify 5th POST targeted lite_model
+        fifth_url = session.post.call_args_list[4].args[0]
+        self.assertIn(self.profile.llm.lite_model, fifth_url)
+
+    def test_r22_rank_falls_back_to_heuristic_after_lite_fails(self) -> None:
+        session = MagicMock()
+        session.post.side_effect = [MagicMock(status_code=503, headers={}) for _ in range(8)]
+        llm = GeminiClient(
+            api_key="AQ.test",
+            config=self.profile.llm,
+            session=session,
+            max_http_retries=4,
+            sleep_fn=lambda _: None,
+        )
+        scores, degraded, warnings = rank_shortlist(
+            [self._mk("real1")],
+            {"real1": 0.6},
+            self.profile,
+            llm=llm,
+            topic_need={"macro-economy": 1.0},
+            open_threads=[],
+            recent_note_titles=[],
+        )
+        self.assertTrue(degraded)
+        self.assertEqual(llm.calls_used, 2)
+        self.assertAlmostEqual(scores["real1"][0], 0.5)
+        self.assertIn("rank_fallback: heuristic", warnings)
+
+
 if __name__ == "__main__":
     unittest.main()

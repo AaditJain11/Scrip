@@ -1,4 +1,4 @@
-"""Paste-ready LLM chat prompt pack builder (FR-ISS-4)."""
+"""Static 3-stance chat prompt pack for pick issues (PRD B11.4, B10.6 — no LLM)."""
 
 from __future__ import annotations
 
@@ -6,84 +6,71 @@ from typing import Any
 
 from scrip.ranker import Pick
 
+SHARED_FOOTER = (
+    "Explain mechanisms and context. Do not recommend buying or selling anything "
+    "and do not give investment advice. Do not restate the excerpt back to me."
+)
+
+STANCES: tuple[tuple[str, str], ...] = (
+    (
+        "Explain my gap",
+        "Explain, for someone who follows markets casually but is not a professional, "
+        "the concepts in my open threads that this piece touches. Start from the mechanism. "
+        "Then ask me 3 questions to check I understood.",
+    ),
+    (
+        "Challenge my understanding",
+        "Ask me to explain this piece back in my own words, one question at a time. "
+        "After each answer, say what is missing or wrong, then ask the next question. "
+        "Stop after 5 questions.",
+    ),
+    (
+        "Connect to my past notes",
+        "Relate this piece to the note titles above: what does it confirm, contradict or "
+        "extend? Name the specific earlier piece. If none relates, say so.",
+    ),
+)
+
 
 def build_chat_prompt_pack(
     pick: Pick,
-    open_gaps: list[dict[str, Any]],
-    notes_summary: str = "",
+    *,
+    open_threads: list[dict[str, Any]] | None = None,
+    recent_note_titles: list[str] | None = None,
 ) -> str:
-    """Render a collapsed <details> block with 3 stance variants for external LLM chat."""
-    cand = pick.candidate
-    abstract = cand.abstract[:1500] if cand.abstract else "(No abstract available)"
+    """Build the collapsed <details> static chat prompt pack matching B11.4 exactly."""
+    it = pick.item
+    sname = it.source_name or it.source_id
+    threads = open_threads or []
+    notes = recent_note_titles or []
 
-    relevant_gaps = [
-        g
-        for g in open_gaps
-        if g.get("status") == "open"
-        and (not pick.gap_ids or g.get("id") in pick.gap_ids)
-    ][:3]
-    if relevant_gaps:
-        gap_lines = "\n".join(
-            f"- [{g.get('id')}] ({g.get('concept', 'gap')}): {g.get('text', '')}"
-            for g in relevant_gaps
-        )
-        primary_gap = (
-            relevant_gaps[0].get("concept")
-            or relevant_gaps[0].get("text")
-            or "the core mechanism"
-        )
-    else:
-        gap_lines = "- (No active open gaps logged yet)"
-        primary_gap = "the core mechanism and why it works"
+    threads_str = (
+        ", ".join(f"{t.get('id')}: {t.get('concept')}" for t in threads)
+        if threads
+        else "none"
+    )
+    notes_str = ", ".join(notes[:5]) if notes else "none"
 
-    recent_summary = notes_summary or "(First few papers — no prior notes summary yet)"
-    context_block = (
-        f"Paper: {cand.title}\n"
-        f"ID / Link: {cand.paper_id} ({cand.url})\n"
-        f"Why Scout picked it: {pick.why_picked}\n\n"
-        f"Abstract:\n{abstract}\n\n"
-        f"My relevant open gaps:\n{gap_lines}\n\n"
-        f"What I have read recently:\n{recent_summary}"
+    header = (
+        f"Title: {it.title}\n"
+        f"Source: {sname}\n"
+        f"Link: {it.url}\n"
+        f"Excerpt: {it.excerpt}\n"
+        f"Why Scrip picked it: {pick.why_picked}\n"
+        f"My open threads: {threads_str}\n"
+        f"What I read recently: {notes_str}"
     )
 
-    explain_prompt = (
-        f"{context_block}\n\n"
-        "Instructions:\n"
-        f"Do not restate the abstract. Assume I understand the ML/quant fundamentals "
-        f"but not {primary_gap}. Explain {primary_gap} clearly using intuition first, "
-        "then formalize the key math. Then quiz me with 3 questions."
-    )
-
-    challenge_prompt = (
-        f"{context_block}\n\n"
-        "Instructions:\n"
-        "Do not summarize the paper. Act as a sharp seminar peer: ask me 4 probing questions "
-        "that test whether I actually grasp the paper's assumptions, failure modes, and "
-        "trade-offs. Wait for my answers one by one and push back on hand-wavy explanations."
-    )
-
-    connect_prompt = (
-        f"{context_block}\n\n"
-        "Instructions:\n"
-        "Connect this paper directly to what I have read recently and my open gaps. "
-        "Where does it extend, contradict, or depend on earlier ideas? "
-        "Highlight 2 concepts I should pay close attention to while reading."
-    )
-
-    return (
-        "<details>\n"
-        "<summary>Paste-ready chat prompts (Explain my gap / Challenge / Connect)</summary>\n\n"
-        "#### Option 1: Explain my gap (default)\n"
-        "```text\n"
-        f"{explain_prompt}\n"
-        "```\n\n"
-        "#### Option 2: Challenge my understanding\n"
-        "```text\n"
-        f"{challenge_prompt}\n"
-        "```\n\n"
-        "#### Option 3: Connect to my past notes\n"
-        "```text\n"
-        f"{connect_prompt}\n"
-        "```\n"
-        "</details>"
-    )
+    lines = ["<details><summary>Chat prompt (paste into your LLM)</summary>", ""]
+    for label, stance_body in STANCES:
+        lines.append(f"**{label}**")
+        lines.append("```")
+        lines.append(header)
+        lines.append("")
+        lines.append(stance_body)
+        lines.append("")
+        lines.append(SHARED_FOOTER)
+        lines.append("```")
+        lines.append("")
+    lines.append("</details>")
+    return "\n".join(lines)

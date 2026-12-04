@@ -1,0 +1,203 @@
+"""Tests for B11.1 pick issues, B11.4 prompt pack, labels, and idempotence (B14)."""
+
+from __future__ import annotations
+
+import unittest
+from datetime import date
+from pathlib import Path
+from unittest.mock import MagicMock
+
+from scrip.config import load_profile
+from scrip.issues import (
+    SYSTEM_LABELS,
+    GitHubClient,
+    build_issue_labels,
+    build_issue_metadata,
+    build_issue_title,
+    create_pick_issues_idempotent,
+    parse_issue_metadata,
+    render_pick_issue_body,
+)
+from scrip.models import Item
+from scrip.ranker import Pick
+
+REPO_PROFILE = Path(__file__).resolve().parent.parent / "profile.yaml"
+
+EXACT_META_KEYS = {
+    "item_id",
+    "title",
+    "url",
+    "source_id",
+    "source_name",
+    "kind",
+    "region",
+    "tier",
+    "access",
+    "topics",
+    "lane",
+    "role",
+    "pick_date",
+    "expires_on",
+    "thread_ids",
+    "why_picked",
+    "excerpt",
+}
+
+
+class TestIssues(unittest.TestCase):
+    def setUp(self) -> None:
+        self.profile = load_profile(REPO_PROFILE)
+
+    def _sample_pick(
+        self,
+        *,
+        role: str = "deep",
+        title: str = "How RBI Repo Rate Moves Bond Yields",
+        access: str = "free",
+        tier: str = "core",
+        thin_excerpt: bool = False,
+        topics: list[str] | None = None,
+        triggered_by: str | None = None,
+    ) -> Pick:
+        it = Item(
+            item_id="abc123def456",
+            url="https://thedailybrief.zerodha.com/p/rbi-repo",
+            title=title,
+            source_id="daily-brief",
+            published="2026-12-03",
+            excerpt="Clear explanation of monetary transmission in India.",
+            kind="analysis",
+            region="india",
+            tier=tier,
+            access=access,
+            topics=["central-banking-rates"] if topics is None else topics,
+            reading_minutes=12,
+            lane="fresh",
+            triggered_by=triggered_by,
+            thin_excerpt=thin_excerpt,
+            source_name="The Daily Brief",
+        )
+        return Pick(
+            item=it,
+            role=role,
+            score=0.91,
+            adj_score=0.91,
+            reason="Explains transmission mechanics clearly.",
+            why_picked="New from The Daily Brief (core source).",
+        )
+
+    def test_title_truncation_at_120_chars(self) -> None:
+        long_title = "A" * 140
+        t = build_issue_title(self._sample_pick(title=long_title))
+        self.assertTrue(t.startswith("[deep] "))
+        body_title = t[len("[deep] ") :]
+        self.assertEqual(len(body_title), 120)
+        self.assertTrue(body_title.endswith("…"))
+
+    def test_labels_with_and_without_primary_topic(self) -> None:
+        p1 = self._sample_pick(topics=["central-banking-rates", "macro-economy"])
+        self.assertEqual(
+            build_issue_labels(p1),
+            [
+                "scrip",
+                "pick",
+                "deep",
+                "kind:analysis",
+                "region:india",
+                "lane:fresh",
+                "topic:central-banking-rates",
+            ],
+        )
+        p2 = self._sample_pick(role="skim", topics=[])
+        self.assertEqual(
+            build_issue_labels(p2),
+            ["scrip", "pick", "skim", "kind:analysis", "region:india", "lane:fresh"],
+        )
+
+    def test_body_snapshot_exact_order_and_meta_keys(self) -> None:
+        pick = self._sample_pick()
+        body = render_pick_issue_body(
+            pick,
+            pick_date=date(2026, 12, 4),
+            profile=self.profile,
+            llm_degraded=False,
+            open_threads=[],
+            recent_note_titles=[],
+        )
+        # Verify exact B11.1 section ordering
+        ordered_markers = [
+            "**Source:** The Daily Brief · **Published:** 2026-12-03 · **Kind:** analysis",
+            "**Access:** free · **Reading time:** 12 min · **Topics:** central-banking-rates",
+            "**Read:** https://thedailybrief.zerodha.com/p/rbi-repo",
+            "> Clear explanation of monetary transmission in India.",
+            "**Why picked:** New from The Daily Brief (core source).",
+            "**Why it may interest you:** Explains transmission mechanics clearly.",
+            "**Related open threads:**\nNone",
+            "<details><summary>Chat prompt (paste into your LLM)</summary>",
+            "**Explain my gap**",
+            "My open threads: none",
+            "What I read recently: none",
+            "**Challenge my understanding**",
+            "**Connect to my past notes**",
+            "Do not recommend buying or selling anything",
+            "## Understood",
+            "## Gaps",
+            "_For learning only; not investment advice. Content belongs to its publisher._",
+            "<!-- scrip:meta ",
+        ]
+        pos = -1
+        for marker in ordered_markers:
+            idx = body.find(marker, pos + 1)
+            self.assertGreater(idx, pos, f"Marker out of order or missing: {marker}")
+            pos = idx
+
+        meta = parse_issue_metadata(body)
+        self.assertIsNotNone(meta)
+        assert meta is not None
+        self.assertEqual(set(meta.keys()), EXACT_META_KEYS)
+        self.assertEqual(meta["pick_date"], "2026-12-04")
+        self.assertEqual(meta["expires_on"], "2026-12-06")
+
+    def test_conditional_lines_and_degraded_omits_llm_reason(self) -> None:
+        pick = self._sample_pick(access="unknown", tier="experimental", thin_excerpt=True)
+        body = render_pick_issue_body(
+            pick,
+            pick_date=date(2026, 12, 4),
+            profile=self.profile,
+            llm_degraded=True,
+        )
+        self.assertIn("_Access not verified._", body)
+        self.assertIn("_Experimental source: treat with care._", body)
+        self.assertIn("_Short excerpt: the source gave little text._", body)
+        self.assertNotIn("**Why it may interest you:**", body)
+
+    def test_idempotent_creation_skips_same_date_and_item_id(self) -> None:
+        pick = self._sample_pick()
+        existing_body = render_pick_issue_body(pick, date(2026, 12, 4), self.profile)
+
+        session = MagicMock()
+        list_resp = MagicMock(status_code=200)
+        list_resp.json.return_value = [{"number": 10, "state": "open", "body": existing_body}]
+        session.get.return_value = list_resp
+        session.post.return_value = MagicMock(status_code=201)
+
+        gh = GitHubClient(repo="AaditJain11/Scrip", token="tok", session=session)
+        created, skipped = create_pick_issues_idempotent(
+            [pick], date(2026, 12, 4), self.profile, gh
+        )
+        self.assertEqual(created, [])
+        self.assertEqual(skipped, ["abc123def456"])
+        # System labels were ensured, but no /issues POST occurred
+        post_urls = [c.args[0] for c in session.post.call_args_list]
+        self.assertTrue(all(u.endswith("/labels") for u in post_urls))
+        ensured_names = {c.kwargs["json"]["name"] for c in session.post.call_args_list}
+        for req_lbl in SYSTEM_LABELS:
+            self.assertIn(req_lbl, ensured_names)
+
+        # Verify metadata helper directly
+        meta = build_issue_metadata(pick, date(2026, 12, 4), self.profile)
+        self.assertEqual(meta["role"], "deep")
+
+
+if __name__ == "__main__":
+    unittest.main()
