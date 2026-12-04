@@ -168,7 +168,9 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(len(sources), 11)
         by_id = {s.id: s for s in sources}
         self.assertEqual(by_id["daily-brief"].feed_url, "https://thedailybrief.zerodha.com/feed")
-        self.assertIsNone(by_id["varsity"].feed_url)
+        self.assertEqual(by_id["varsity"].feed_url, "https://zerodha.com/varsity/feed/")
+        self.assertEqual(sum(1 for s in sources if s.enabled), 7)
+        self.assertIsNone(by_id["rbi"].feed_url)
         self.assertTrue(all(not s.archive.enabled for s in sources))
 
     def test_source_enabled_with_null_feed_rejected(self) -> None:

@@ -8,8 +8,8 @@
   kind_mode: fixed
   access: free
   topic_hints: [equity-markets, macro-economy]
-  archive: {enabled: false, type: none, url: null}
-  enabled: false
+  archive: {enabled: false, type: sitemap, url: "https://aftermarketreport.zerodha.com/sitemap.xml"}
+  enabled: true
 
 - id: daily-brief
   name: The Daily Brief
@@ -21,47 +21,47 @@
   kind_mode: auto
   access: free
   topic_hints: [macro-economy, equity-markets, business-stories]
-  archive: {enabled: false, type: none, url: null}
-  enabled: false
+  archive: {enabled: false, type: sitemap, url: "https://thedailybrief.zerodha.com/sitemap.xml"}
+  enabled: true
 
 - id: varsity
   name: Zerodha Varsity
   homepage: https://zerodha.com/varsity
-  feed_url: null
+  feed_url: https://zerodha.com/varsity/feed/
   region: india
   tier: core
   default_kind: explainer
   kind_mode: fixed
   access: free
   topic_hints: [personal-finance-investing, equity-markets]
-  archive: {enabled: false, type: none, url: null}
-  enabled: false
+  archive: {enabled: false, type: sitemap, url: "https://zerodha.com/sitemap.xml"}
+  enabled: true
 
 - id: z-connect
   name: Z-Connect
   homepage: https://zerodha.com/z-connect
-  feed_url: null
+  feed_url: https://zerodha.com/z-connect/feed
   region: india
   tier: trusted
   default_kind: analysis
   kind_mode: auto
   access: free
   topic_hints: [equity-markets, regulation-policy]
-  archive: {enabled: false, type: none, url: null}
-  enabled: false
+  archive: {enabled: false, type: sitemap, url: "https://zerodha.com/sitemap.xml"}
+  enabled: true
 
 - id: finshots
   name: Finshots
   homepage: https://finshots.in
-  feed_url: null
+  feed_url: https://finshots.in/archive/rss/
   region: india
   tier: trusted
   default_kind: news
   kind_mode: auto
   access: unknown
   topic_hints: [macro-economy, business-stories]
-  archive: {enabled: false, type: none, url: null}
-  enabled: false
+  archive: {enabled: false, type: sitemap, url: "https://finshots.in/sitemap.xml"}
+  enabled: true
 
 - id: rbi
   name: RBI publications
@@ -92,15 +92,15 @@
 - id: damodaran
   name: Musings on Markets
   homepage: https://aswathdamodaran.blogspot.com
-  feed_url: null
+  feed_url: https://aswathdamodaran.blogspot.com/feeds/posts/default
   region: global
   tier: core
   default_kind: explainer
   kind_mode: auto
   access: free
   topic_hints: [corporate-finance-valuation, equity-markets]
-  archive: {enabled: false, type: none, url: null}
-  enabled: false
+  archive: {enabled: false, type: sitemap, url: "https://aswathdamodaran.blogspot.com/sitemap.xml"}
+  enabled: true
 
 - id: bis
   name: Bank for International Settlements
@@ -131,12 +131,12 @@
 - id: bank-underground
   name: Bank Underground
   homepage: https://bankunderground.co.uk
-  feed_url: null
+  feed_url: https://bankunderground.co.uk/feed/
   region: global
   tier: trusted
   default_kind: analysis
   kind_mode: auto
   access: free
   topic_hints: [central-banking-rates, macro-economy]
-  archive: {enabled: false, type: none, url: null}
-  enabled: false
+  archive: {enabled: false, type: sitemap, url: "https://bankunderground.co.uk/sitemap.xml"}
+  enabled: true

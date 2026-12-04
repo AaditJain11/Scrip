@@ -95,6 +95,7 @@ class TestFeeds(unittest.TestCase):
     def test_excerpt_word_boundary_truncation_and_html_strip(self) -> None:
         cleaned = strip_html("<p>Hello &amp; <b>world</b><script>x=1</script></p>")
         self.assertEqual(cleaned, "Hello & world")
+        self.assertEqual(strip_html("F&O and S&P 500"), "F&O and S&P 500")
         out, thin = truncate_excerpt("alpha beta gamma delta", 12)
         self.assertEqual(out, "alpha beta…")
         self.assertTrue(thin)

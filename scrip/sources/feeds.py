@@ -36,7 +36,7 @@ class _HTMLStripper(HTMLParser):
     """Stdlib HTML tag stripper ignoring script/style blocks."""
 
     def __init__(self) -> None:
-        super().__init__(convert_charrefs=False)
+        super().__init__(convert_charrefs=True)
         self._parts: list[str] = []
         self._skip_depth = 0
 
@@ -55,14 +55,6 @@ class _HTMLStripper(HTMLParser):
     def handle_data(self, data: str) -> None:
         if self._skip_depth == 0:
             self._parts.append(data)
-
-    def handle_entityref(self, name: str) -> None:
-        if self._skip_depth == 0:
-            self._parts.append(f"&{name};")
-
-    def handle_charref(self, name: str) -> None:
-        if self._skip_depth == 0:
-            self._parts.append(f"&#{name};")
 
     def get_text(self) -> str:
         raw = html.unescape("".join(self._parts))
