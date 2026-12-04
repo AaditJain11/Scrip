@@ -311,5 +311,21 @@
       "equity-markets"
     ],
     "date": "2026-12-04"
+  },
+  "arxiv:2612.02302": {
+    "kind": "research",
+    "topics": [
+      "quant-research",
+      "personal-finance-investing"
+    ],
+    "date": "2026-12-04"
+  },
+  "arxiv:2612.02319": {
+    "kind": "research",
+    "topics": [
+      "quant-research",
+      "derivatives-risk"
+    ],
+    "date": "2026-12-04"
   }
 }

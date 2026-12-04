@@ -1,7 +1,7 @@
 {
   "date": "2026-12-04",
-  "started_at": "2026-12-04T11:56:08Z",
-  "finished_at": "2026-12-04T11:59:32Z",
+  "started_at": "2026-12-04T12:00:58Z",
+  "finished_at": "2026-12-04T12:03:27Z",
   "sources": [
     {
       "id": "aftermarket-report",
@@ -57,48 +57,48 @@
   "llm_degraded": false,
   "picks": [
     {
-      "item_id": "99c1b527d57a",
+      "item_id": "c402455e045d",
       "role": "deep",
       "lane": "fresh",
-      "source_id": "bank-underground",
-      "region": "global",
-      "topics": [
-        "fixed-income-credit",
-        "macro-economy"
-      ],
-      "why_picked": "New from Bank Underground (trusted source)."
-    },
-    {
-      "item_id": "69ce31b61438",
-      "role": "skim",
-      "lane": "fresh",
-      "source_id": "aftermarket-report",
+      "source_id": "finshots",
       "region": "india",
       "topics": [
-        "equity-markets",
-        "macro-economy"
+        "fintech-payments",
+        "business-stories"
       ],
-      "why_picked": "New from Aftermarket Report (trusted source). (wildcard)"
+      "why_picked": "New from Finshots (trusted source)."
     },
     {
-      "item_id": "dd47555e9b05",
+      "item_id": "arxiv:2612.05081",
+      "role": "skim",
+      "lane": "research",
+      "source_id": "arxiv",
+      "region": "global",
+      "topics": [
+        "banking-financial-system",
+        "quant-research"
+      ],
+      "why_picked": "Recent research from arXiv in your finance categories. (wildcard)"
+    },
+    {
+      "item_id": "d9e21fed6ca7",
       "role": "skim",
       "lane": "fresh",
-      "source_id": "finshots",
+      "source_id": "daily-brief",
       "region": "india",
       "topics": [
         "macro-economy",
         "regulation-policy"
       ],
-      "why_picked": "New from Finshots (trusted source)."
+      "why_picked": "New from The Daily Brief (core source)."
     }
   ],
   "region_share_7d": null,
   "topic_need": {
-    "macro-economy": 1.0,
+    "macro-economy": 0.0,
     "central-banking-rates": 1.0,
-    "equity-markets": 1.0,
-    "fixed-income-credit": 1.0,
+    "equity-markets": 0.0,
+    "fixed-income-credit": 0.0,
     "banking-financial-system": 1.0,
     "derivatives-risk": 1.0,
     "corporate-finance-valuation": 1.0,

@@ -1,26 +1,30 @@
 {
   "days": {
     "2026-12-04": {
-      "picks": 3,
+      "picks": 6,
       "notes": 0,
       "expired": 0,
       "skipped": 0,
       "by_region": {
-        "india": 2,
-        "global": 1
+        "india": 4,
+        "global": 2
       },
       "by_topic": {
         "fixed-income-credit": 1,
         "equity-markets": 1,
-        "macro-economy": 1
+        "macro-economy": 2,
+        "fintech-payments": 1,
+        "banking-financial-system": 1
       },
       "by_lane": {
-        "fresh": 3
+        "fresh": 5,
+        "research": 1
       },
       "by_kind": {
-        "research": 1,
-        "news": 1,
-        "analysis": 1
+        "research": 2,
+        "news": 2,
+        "analysis": 1,
+        "explainer": 1
       }
     }
   }
