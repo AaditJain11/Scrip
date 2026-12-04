@@ -1,7 +1,7 @@
 {
   "date": "2026-12-04",
-  "started_at": "2026-12-04T12:00:58Z",
-  "finished_at": "2026-12-04T12:03:27Z",
+  "started_at": "2026-12-04T12:09:43Z",
+  "finished_at": "2026-12-04T12:12:01Z",
   "sources": [
     {
       "id": "aftermarket-report",
@@ -55,61 +55,25 @@
   "prefilter_count": 40,
   "llm_calls": 3,
   "llm_degraded": false,
-  "picks": [
-    {
-      "item_id": "c402455e045d",
-      "role": "deep",
-      "lane": "fresh",
-      "source_id": "finshots",
-      "region": "india",
-      "topics": [
-        "fintech-payments",
-        "business-stories"
-      ],
-      "why_picked": "New from Finshots (trusted source)."
-    },
-    {
-      "item_id": "arxiv:2612.05081",
-      "role": "skim",
-      "lane": "research",
-      "source_id": "arxiv",
-      "region": "global",
-      "topics": [
-        "banking-financial-system",
-        "quant-research"
-      ],
-      "why_picked": "Recent research from arXiv in your finance categories. (wildcard)"
-    },
-    {
-      "item_id": "d9e21fed6ca7",
-      "role": "skim",
-      "lane": "fresh",
-      "source_id": "daily-brief",
-      "region": "india",
-      "topics": [
-        "macro-economy",
-        "regulation-policy"
-      ],
-      "why_picked": "New from The Daily Brief (core source)."
-    }
-  ],
-  "region_share_7d": null,
+  "picks": [],
+  "region_share_7d": 0.3333333333333333,
   "topic_need": {
     "macro-economy": 0.0,
     "central-banking-rates": 1.0,
     "equity-markets": 0.0,
     "fixed-income-credit": 0.0,
-    "banking-financial-system": 1.0,
+    "banking-financial-system": 0.0,
     "derivatives-risk": 1.0,
     "corporate-finance-valuation": 1.0,
     "personal-finance-investing": 1.0,
     "regulation-policy": 1.0,
     "commodities-energy": 1.0,
-    "fintech-payments": 1.0,
+    "fintech-payments": 0.0,
     "quant-research": 1.0,
     "business-stories": 1.0
   },
   "warnings": [
-    "rank_fallback: lite_model"
+    "rank_fallback: lite_model",
+    "idempotent_skipped:3"
   ]
 }

@@ -327,5 +327,13 @@
       "derivatives-risk"
     ],
     "date": "2026-12-04"
+  },
+  "arxiv:2612.02887": {
+    "kind": "research",
+    "topics": [
+      "derivatives-risk",
+      "quant-research"
+    ],
+    "date": "2026-12-04"
   }
 }
