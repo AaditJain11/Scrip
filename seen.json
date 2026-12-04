@@ -5,5 +5,12 @@
     "lane": "fresh",
     "source_id": "bank-underground",
     "title": "How elastic is the gilt market? Estimating the price-sensitivity of gilt market investors"
+  },
+  "69ce31b61438": {
+    "status": "skipped",
+    "date": "2026-12-04",
+    "lane": "fresh",
+    "source_id": "aftermarket-report",
+    "title": "Markets turn cautious ahead of RBI policy; Nifty ends flat near 25,650"
   }
 }
