@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:arxiv="http://arxiv.org/schemas/atom">
+  <entry>
+    <id>http://arxiv.org/abs/2611.01234v2</id>
+    <published>2026-11-20T12:00:00Z</published>
+    <title>Contrastive Representation Learning for Financial Time Series</title>
+    <summary>We study representation learning on noisy financial time series using contrastive objectives.</summary>
+    <author><name>Alice Researcher</name></author>
+    <author><name>Bob Quant</name></author>
+    <category term="cs.LG"/>
+    <category term="q-fin.ST"/>
+    <arxiv:doi>10.1000/test.2611.01234</arxiv:doi>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2611.00999v1</id>
+    <published>2026-11-19T08:00:00Z</published>
+    <title>Offline Reinforcement Learning in Portfolio Optimization</title>
+    <summary>A reinforcement learning approach to multi-period portfolio optimization under transaction costs.</summary>
+    <author><name>Carol Scientist</name></author>
+    <category term="q-fin.PM"/>
+    <category term="cs.LG"/>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2610.00001v1</id>
+    <published>2026-10-01T00:00:00Z</published>
+    <title>Old Probabilistic Models Paper</title>
+    <summary>Probabilistic models from last month.</summary>
+    <author><name>Dave Author</name></author>
+    <category term="stat.ML"/>
+  </entry>
+</feed>

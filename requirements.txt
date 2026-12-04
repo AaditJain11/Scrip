@@ -1,0 +1,4 @@
+pyyaml==6.0.4
+requests==2.34.2
+feedparser==6.0.14
+defusedxml==0.7.1

@@ -1,0 +1,76 @@
+owner_github_username: AaditJain11
+timezone: Asia/Kolkata
+interests: "Indian and global markets and the economy"
+level: "curious generalist, not a professional trader"
+region_mix:
+  india: 0.8
+  global: 0.2
+topics:
+  - macro-economy
+  - central-banking-rates
+  - equity-markets
+  - fixed-income-credit
+  - banking-financial-system
+  - derivatives-risk
+  - corporate-finance-valuation
+  - personal-finance-investing
+  - regulation-policy
+  - commodities-energy
+  - fintech-payments
+  - quant-research
+  - business-stories
+topic_keywords:
+  macro-economy: [gdp, inflation, cpi, recession, fiscal deficit, unemployment, trade deficit, current account, economic growth]
+  central-banking-rates: [rbi, repo rate, monetary policy, mpc, federal reserve, fed, ecb, interest rate, rate cut, rate hike, bond yield, liquidity]
+  equity-markets: [nifty, sensex, stock market, equities, ipo, fii, dii, earnings, market rally, index]
+  fixed-income-credit: [bond, g-sec, corporate bond, credit rating, yield curve, debt market, credit spread, nbfc]
+  banking-financial-system: [bank, banking, npa, deposits, lending, insurance, financial system, credit growth]
+  derivatives-risk: [options, futures, derivatives, hedging, volatility, vix, risk management, swaps]
+  corporate-finance-valuation: [valuation, dcf, balance sheet, cash flow, capital allocation, merger, acquisition, buyback, dividend, private equity]
+  personal-finance-investing: [mutual fund, sip, retirement, portfolio, asset allocation, index fund, etf, tax planning]
+  regulation-policy: [sebi, regulator, regulation, budget, tax policy, circular, compliance, policy]
+  commodities-energy: [oil, crude, gold, silver, commodity, opec, natural gas, copper, energy prices]
+  fintech-payments: [upi, fintech, payments, npci, wallet, neobank, credit card]
+  quant-research: [quantitative, factor model, backtest, machine learning, stochastic, portfolio optimization, time series, asset pricing]
+  business-stories: [history of, case study, rise and fall, how it works, founder, supply chain, industry deep dive]
+daily:
+  deep_count: 1
+  skim_count: 2
+  deep_expiry_days: 2
+  skim_expiry_days: 1
+lanes:
+  fresh: 0.35
+  thread: 0.30
+  archive: 0.20
+  research: 0.15
+llm:
+  provider: gemini
+  model: gemini-3.8-flash
+  lite_model: gemini-3.5-flash-lite
+  temperature: 0.2
+  daily_call_budget: 25
+allow_paywalled: false
+max_excerpt_chars: 600
+blocked_domains: []
+blocked_keywords: [stock tips, buy now, multibagger, target price, hot stock, guaranteed returns]
+arxiv_categories: [q-fin.CP, q-fin.EC, q-fin.GN, q-fin.MF, q-fin.PM, q-fin.PR, q-fin.RM, q-fin.ST, q-fin.TR]
+limits:
+  fresh_window_days: 7
+  fresh_window_relaxed_days: 14
+  prefilter_size: 40
+  title_jaccard: 0.8
+  dedup_window_days: 3
+  topic_window_days: 30
+  region_window_days: 7
+  region_bonus: 0.15
+  threads_per_run: 3
+  stale_days: 21
+  queue_cap: 50
+  source_failure_limit: 5
+  fetch_timeout_seconds: 15
+  max_items_per_feed: 50
+  index_cap_per_source: 5000
+  index_cap_total_mb: 20
+  more_days: 7
+  mute_days: 30
+  min_global_in_prefilter: 8

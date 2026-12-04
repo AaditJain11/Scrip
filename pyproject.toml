@@ -1,0 +1,17 @@
+[project]
+name = "scrip"
+version = "0.1.0"
+description = "Curiosity-driven daily finance reading agent on GitHub"
+readme = "README.md"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
