@@ -199,5 +199,50 @@ class TestIssues(unittest.TestCase):
         self.assertEqual(meta["role"], "deep")
 
 
+    def test_idempotent_same_date_slot_cap_prevents_different_picks_on_rerun(self) -> None:
+        # Run 1 already created 1 deep + 2 skims today
+        p_deep = self._sample_pick(role="deep", title="Deep 1")
+        p_skim1 = self._sample_pick(role="skim", title="Skim 1")
+        p_skim2 = self._sample_pick(role="skim", title="Skim 2")
+        p_skim1.item.item_id = "skim001"
+        p_skim2.item.item_id = "skim002"
+
+        existing = [
+            {
+                "number": 1,
+                "state": "open",
+                "body": render_pick_issue_body(p_deep, date(2026, 12, 4), self.profile),
+            },
+            {
+                "number": 2,
+                "state": "open",
+                "body": render_pick_issue_body(p_skim1, date(2026, 12, 4), self.profile),
+            },
+            {
+                "number": 3,
+                "state": "open",
+                "body": render_pick_issue_body(p_skim2, date(2026, 12, 4), self.profile),
+            },
+        ]
+        # Run 2 picks 3 completely different items due to LLM non-determinism
+        new_deep = self._sample_pick(role="deep", title="Different Deep")
+        new_deep.item.item_id = "other_deep"
+        new_skim = self._sample_pick(role="skim", title="Different Skim")
+        new_skim.item.item_id = "other_skim"
+
+        session = MagicMock()
+        list_resp = MagicMock(status_code=200)
+        list_resp.json.return_value = existing
+        session.get.return_value = list_resp
+        session.post.return_value = MagicMock(status_code=201)
+
+        gh = GitHubClient(repo="AaditJain11/Scrip", token="tok", session=session)
+        created, skipped = create_pick_issues_idempotent(
+            [new_deep, new_skim], date(2026, 12, 4), self.profile, gh
+        )
+        self.assertEqual(created, [])
+        self.assertEqual(skipped, ["other_deep", "other_skim"])
+
+
 if __name__ == "__main__":
     unittest.main()

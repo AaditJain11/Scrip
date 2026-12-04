@@ -302,23 +302,44 @@ def create_pick_issues_idempotent(
     open_threads: list[dict[str, Any]] | None = None,
     recent_note_titles: list[str] | None = None,
 ) -> tuple[list[tuple[Pick, dict[str, Any]]], list[str]]:
-    """Create pick issues idempotently per (pick_date, item_id) (B11.1, FR-ISS-4)."""
+    """Create pick issues idempotently per (pick_date, item_id) and per-date slot cap."""
     gh_client.ensure_labels(SYSTEM_LABELS)
     existing = gh_client.list_scrip_issues(state="all", per_page=100, label="scrip")
-    existing_keys: set[tuple[str, str]] = set()
-    for issue in existing:
-        meta = parse_issue_metadata(issue.get("body") or "")
-        if meta and meta.get("pick_date") and meta.get("item_id"):
-            existing_keys.add((str(meta["pick_date"]), str(meta["item_id"])))
-
-    created: list[tuple[Pick, dict[str, Any]]] = []
-    skipped_ids: list[str] = []
     today_str = pick_date.isoformat()
 
+    existing_keys: set[tuple[str, str]] = set()
+    open_item_ids: set[str] = set()
+    existing_roles_today: dict[str, int] = {"deep": 0, "skim": 0}
+
+    for issue in existing:
+        meta = parse_issue_metadata(issue.get("body") or "")
+        if not meta or not meta.get("item_id"):
+            continue
+        iid = str(meta["item_id"])
+        pdate = str(meta.get("pick_date") or "")
+        if pdate:
+            existing_keys.add((pdate, iid))
+        if str(issue.get("state") or "").lower() == "open":
+            open_item_ids.add(iid)
+        if pdate == today_str:
+            role = str(meta.get("role") or "")
+            if role in existing_roles_today:
+                existing_roles_today[role] += 1
+
+    role_limits = {
+        "deep": profile.daily.deep_count,
+        "skim": profile.daily.skim_count,
+    }
+    created: list[tuple[Pick, dict[str, Any]]] = []
+    skipped_ids: list[str] = []
+
     for pick in picks:
-        key = (today_str, pick.item.item_id)
-        if key in existing_keys:
-            skipped_ids.append(pick.item.item_id)
+        iid = pick.item.item_id
+        key = (today_str, iid)
+        role_used = existing_roles_today.get(pick.role, 0)
+        role_cap = role_limits.get(pick.role, 0)
+        if key in existing_keys or iid in open_item_ids or role_used >= role_cap:
+            skipped_ids.append(iid)
             continue
 
         title = build_issue_title(pick)
@@ -334,5 +355,7 @@ def create_pick_issues_idempotent(
         issue = gh_client.create_issue(title=title, body=body, labels=labels)
         created.append((pick, issue))
         existing_keys.add(key)
+        open_item_ids.add(iid)
+        existing_roles_today[pick.role] = role_used + 1
 
     return created, skipped_ids
