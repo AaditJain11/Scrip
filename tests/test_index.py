@@ -257,7 +257,7 @@ class TestSitemapAndIndex(unittest.TestCase):
             self.assertFalse(st["auto_disabled"])
             self.assertEqual(st["consecutive_failures"], 0)
             self.assertIsNone(st["health_issue_number"])
-            gh.comment_issue.assert_called_once_with(42, "Recovered")
+            gh.add_comment.assert_called_once_with(42, "Recovered")
             gh.close_issue.assert_called_once_with(42)
 
     def test_index_workflow_matches_b13_1_spec(self) -> None:

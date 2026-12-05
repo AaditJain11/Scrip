@@ -18,6 +18,12 @@ import yaml
 from scrip.config import ProfileConfig, load_profile
 from scrip.issues import GitHubClient, parse_issue_metadata
 from scrip.llm import GeminiClient, LLMError, wrap_untrusted_text
+from scrip.sources.http import PoliteHttpClient
+from scrip.sources_mgmt import (
+    ResolverFn,
+    handle_source_command,
+    handle_steering_command,
+)
 from scrip.store import read_json, write_json_atomic
 from scrip.threads import (
     check_thread_resolutions,
@@ -45,8 +51,10 @@ _INLINE_GAPS_RE = re.compile(
     re.IGNORECASE,
 )
 _THREAD_SLASH_RE = re.compile(r"^/(resolve|drop|boost)(?:\s+(.*))?$", re.IGNORECASE)
+_STEERING_SLASH_RE = re.compile(r"^/(more|mute)(?:\s+(.*))?$", re.IGNORECASE)
+_SOURCE_SLASH_RE = re.compile(r"^/source(?:\s+(.*))?$", re.IGNORECASE)
 _DEFERRED_SLASH_RE = re.compile(
-    r"^/(?:promote|unqueue|more|mute|source)(?:\s+.*)?$",
+    r"^/(?:promote|unqueue)(?:\s+.*)?$",
     re.IGNORECASE,
 )
 _NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
@@ -373,6 +381,8 @@ def handle_issue_comment_event(
     repo_root: Path = Path("."),
     gh_client: GitHubClient | None = None,
     llm_client: GeminiClient | None = None,
+    http_client: PoliteHttpClient | None = None,
+    resolver_fn: ResolverFn | None = None,
     now: datetime | None = None,
 ) -> CommentOutcome:
     """Process a GitHub `issue_comment` event (created or edited) per F4a + F4b."""
@@ -416,6 +426,40 @@ def handle_issue_comment_event(
             )
             if changed:
                 write_json_atomic(threads_path, threads)
+            if gh_client is not None:
+                gh_client.add_comment(issue_number, msg)
+            return CommentOutcome(action="slash_cmd", confirmation=msg)
+
+        m_st = _STEERING_SLASH_RE.match(stripped)
+        if m_st:
+            cmd = m_st.group(1).lower()
+            args = (m_st.group(2) or "").strip()
+            tz_now = ZoneInfo(profile.timezone)
+            today_str = (now or datetime.now(tz_now)).date().isoformat()
+            steering_path = repo_root / "steering.json"
+            steering = read_json(steering_path, default={"more": {}, "mute": {}})
+            if not isinstance(steering, dict):
+                steering = {"more": {}, "mute": {}}
+            changed, msg = handle_steering_command(
+                cmd, args, profile=profile, steering=steering, today_str=today_str
+            )
+            if changed:
+                write_json_atomic(steering_path, steering)
+            if gh_client is not None:
+                gh_client.add_comment(issue_number, msg)
+            return CommentOutcome(action="slash_cmd", confirmation=msg)
+
+        m_src = _SOURCE_SLASH_RE.match(stripped)
+        if m_src:
+            args = (m_src.group(1) or "").strip()
+            sources_path = repo_root / "sources.yaml"
+            _changed, msg = handle_source_command(
+                args,
+                profile=profile,
+                sources_path=sources_path,
+                http=http_client,
+                resolver_fn=resolver_fn,
+            )
             if gh_client is not None:
                 gh_client.add_comment(issue_number, msg)
             return CommentOutcome(action="slash_cmd", confirmation=msg)

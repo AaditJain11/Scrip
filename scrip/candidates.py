@@ -12,7 +12,7 @@ from scrip.config import ProfileConfig, SourceConfig
 from scrip.dedup import clean_dedup_exclude
 from scrip.models import Candidate, Item
 from scrip.sources.arxiv import ArxivClient, ArxivError
-from scrip.sources.feeds import fetch_source_feed, truncate_excerpt
+from scrip.sources.feeds import FeedFetchOutcome, fetch_source_feed, truncate_excerpt
 from scrip.sources.http import PoliteHttpClient
 from scrip.threads import select_threads_for_lane
 from scrip.topics import assign_topics_from_keywords, primary_topic
@@ -695,6 +695,7 @@ class GatherResult:
     thread_types: dict[str, str] = field(default_factory=dict)
     threads_searched: list[str] = field(default_factory=list)
     thread_debug: list[dict[str, Any]] = field(default_factory=list)
+    source_outcomes: list[tuple[SourceConfig, FeedFetchOutcome]] = field(default_factory=list)
 
 
 def gather_f2_lanes(
@@ -723,6 +724,7 @@ def gather_f2_lanes(
 
     raw_feed_items: list[Item] = []
     source_logs: list[dict[str, Any]] = []
+    source_outcomes: list[tuple[SourceConfig, FeedFetchOutcome]] = []
     warnings: list[str] = []
 
     enabled_sources = [
@@ -743,6 +745,7 @@ def gather_f2_lanes(
             max_excerpt_chars=profile.max_excerpt_chars,
             max_items=profile.limits.max_items_per_feed,
         )
+        source_outcomes.append((src, outcome))
         if outcome.error:
             failed_count += 1
             source_logs.append(
@@ -840,4 +843,5 @@ def gather_f2_lanes(
         thread_types=th_res.thread_types,
         threads_searched=th_res.threads_searched,
         thread_debug=th_res.thread_debug,
+        source_outcomes=source_outcomes,
     )

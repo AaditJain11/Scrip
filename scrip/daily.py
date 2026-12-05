@@ -22,7 +22,11 @@ from scrip.issues import (
 from scrip.llm import GeminiClient, LLMModelUnavailableError
 from scrip.notes import list_recent_note_titles
 from scrip.ranker import Pick, classify_shortlist, rank_shortlist, select_picks
-from scrip.source_health import report_all_feeds_failed
+from scrip.source_health import (
+    record_source_failure,
+    record_source_success,
+    report_all_feeds_failed,
+)
 from scrip.sources.arxiv import ArxivClient
 from scrip.sources.http import PoliteHttpClient
 from scrip.store import read_json, write_json_atomic
@@ -210,6 +214,44 @@ def run_daily(
         dry_run=dry_run,
     )
     warnings.extend(gather.warnings)
+
+    # R44 + B7.2: update source_state.json, open health issue once at limit, close on recovery
+    if not dry_run and gather.source_outcomes:
+        now_iso = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        def _open_health_issue(title: str, body: str, labels: list[str]) -> int:
+            if gh is None:
+                return 0
+            gh.ensure_labels(labels)
+            created = gh.create_issue(title, body, labels)
+            return int(created.get("number") or 0)
+
+        def _close_health_issue(issue_num: int, comment: str) -> None:
+            if gh is None:
+                return
+            gh.add_comment(issue_num, comment)
+            gh.close_issue(issue_num)
+
+        for src_cfg, outcome in gather.source_outcomes:
+            if not outcome.error:
+                record_source_success(
+                    source_state,
+                    src_cfg,
+                    now_iso=now_iso,
+                    etag=outcome.etag,
+                    last_modified=outcome.last_modified,
+                    close_issue_fn=_close_health_issue if gh is not None else None,
+                )
+            else:
+                record_source_failure(
+                    source_state,
+                    src_cfg,
+                    error=outcome.error,
+                    failure_limit=profile.limits.source_failure_limit,
+                    date_str=today_str,
+                    open_issue_fn=_open_health_issue if gh is not None else None,
+                )
+        write_json_atomic(base / "source_state.json", source_state)
 
     # R6: If every enabled feed failed, open one [scrip-error] issue;
     # continue if arXiv returned candidates, else exit with failure and no picks.

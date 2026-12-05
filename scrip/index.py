@@ -173,7 +173,7 @@ def run_index(
         if not outcome.error:
             def _close_issue(num: int, comment: str) -> None:
                 if gh is not None and not dry_run:
-                    gh.comment_issue(num, comment)
+                    gh.add_comment(num, comment)
                     gh.close_issue(num)
 
             record_source_success(

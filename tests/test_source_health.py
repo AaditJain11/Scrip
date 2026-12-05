@@ -110,5 +110,122 @@ class TestSourceHealth(unittest.TestCase):
         )
 
 
+    def test_daily_run_opens_health_issue_once_and_recovers_on_success(self) -> None:
+        import shutil
+        import tempfile
+        from datetime import UTC, datetime
+        from pathlib import Path
+        from unittest.mock import MagicMock
+
+        import yaml
+
+        from scrip.daily import run_daily
+        from scrip.sources.http import PoliteHttpClient
+        from scrip.store import read_json, write_json_atomic
+
+        repo_root = Path(__file__).resolve().parent.parent
+        rss_bytes = (repo_root / "tests/fixtures/rss2_sample.xml").read_bytes()
+
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            for fn in (
+                "profile.yaml",
+                "seen.json",
+                "stats.json",
+                "topics.json",
+                "steering.json",
+                "source_state.json",
+                "queue.json",
+                "threads.json",
+            ):
+                shutil.copy(repo_root / fn, repo / fn)
+            (repo / "runs").mkdir(exist_ok=True)
+            (repo / "notes").mkdir(exist_ok=True)
+            srcs = [
+                {
+                    "id": "demo-feed",
+                    "name": "Demo Feed",
+                    "homepage": "https://demo.example.com",
+                    "feed_url": "https://demo.example.com/feed",
+                    "region": "india",
+                    "tier": "core",
+                    "default_kind": "analysis",
+                    "kind_mode": "fixed",
+                    "access": "free",
+                    "topic_hints": [],
+                    "archive": {"enabled": False, "type": "none", "url": None},
+                    "enabled": True,
+                }
+            ]
+            (repo / "sources.yaml").write_text(
+                yaml.safe_dump(srcs, sort_keys=False), encoding="utf-8"
+            )
+            write_json_atomic(
+                repo / "source_state.json",
+                {
+                    "demo-feed": {
+                        "etag": None,
+                        "last_modified": None,
+                        "consecutive_failures": 4,
+                        "auto_disabled": False,
+                        "last_success": None,
+                        "last_error": "HTTP 503",
+                        "health_issue_number": None,
+                    }
+                },
+            )
+
+            fail_sess = MagicMock()
+            fail_sess.get.return_value = MagicMock(status_code=503, headers={}, content=b"")
+            http_fail = PoliteHttpClient("AaditJain11", session=fail_sess, sleep_fn=lambda _: None)
+            arxiv = MagicMock()
+            arxiv.fetch_recent.return_value = []
+            arxiv.search_query.return_value = []
+            gh = MagicMock()
+            gh.list_scrip_issues.return_value = []
+            gh.create_issue.return_value = {"number": 77}
+
+            run_daily(
+                root=repo,
+                dry_run=False,
+                now=datetime(2026, 12, 5, 2, 0, tzinfo=UTC),
+                llm_client=None,
+                http_client=http_fail,
+                arxiv_client=arxiv,
+                gh_client=gh,
+            )
+            st = read_json(repo / "source_state.json")["demo-feed"]
+            self.assertTrue(st["auto_disabled"])
+            self.assertEqual(st["health_issue_number"], 77)
+            health_calls = [
+                c for c in gh.create_issue.call_args_list
+                if "[source-health]" in str((c.args or (c.kwargs.get("title", ""),))[0])
+            ]
+            self.assertEqual(len(health_calls), 1)
+
+            st["auto_disabled"] = False
+            write_json_atomic(repo / "source_state.json", {"demo-feed": st})
+            ok_sess = MagicMock()
+            ok_resp = MagicMock(status_code=200, headers={}, content=rss_bytes)
+            ok_resp.iter_content.side_effect = lambda **_: iter([rss_bytes])
+            ok_sess.get.return_value = ok_resp
+            http_ok = PoliteHttpClient("AaditJain11", session=ok_sess, sleep_fn=lambda _: None)
+
+            run_daily(
+                root=repo,
+                dry_run=False,
+                now=datetime(2026, 12, 6, 2, 0, tzinfo=UTC),
+                llm_client=None,
+                http_client=http_ok,
+                arxiv_client=arxiv,
+                gh_client=gh,
+            )
+            st2 = read_json(repo / "source_state.json")["demo-feed"]
+            self.assertFalse(st2["auto_disabled"])
+            self.assertIsNone(st2["health_issue_number"])
+            gh.add_comment.assert_called_once_with(77, "Recovered")
+            gh.close_issue.assert_called_once_with(77)
+
+
 if __name__ == "__main__":
     unittest.main()

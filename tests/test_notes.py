@@ -270,9 +270,6 @@ class TestNotes(unittest.TestCase):
                 "later",
                 "/promote abc123 deep",
                 "/unqueue abc123",
-                "/more equity-markets",
-                "/mute equity-markets",
-                "/source drop finshots",
             ):
                 out_c = handle_issue_comment_event(
                     _make_event(cmd), self.profile, repo_root=root, gh_client=gh, now=self.now
