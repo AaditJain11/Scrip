@@ -47,5 +47,12 @@
     "lane": "thread",
     "source_id": "arxiv",
     "title": "The UK Universities Superannuation Scheme valuations 2014-2023: gilt yield dependence, self-sufficiency and metrics"
+  },
+  "d369ec545803": {
+    "status": "skipped",
+    "date": "2026-12-05",
+    "lane": "fresh",
+    "source_id": "aftermarket-report",
+    "title": "Financials lead the way as Nifty ends in green near 25,700 despite steep RBI rate hike"
   }
 }
