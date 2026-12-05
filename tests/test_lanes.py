@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 from scrip.candidates import (
+    build_archive_lane,
     build_fresh_lane,
     build_research_lane,
     build_thread_lane,
@@ -401,6 +402,161 @@ class TestLanes(unittest.TestCase):
         )
         self.assertEqual({it.item_id for it in res.items}, {"curve_hit"})
         self.assertGreater(res.thread_scores["curve_hit"], 0.0)
+
+
+    def test_archive_lane_daily_shuffle_filters_and_empty_redistribution(self) -> None:
+        # Empty index returns empty archive lane
+        empty = build_archive_lane(
+            [],
+            self.profile,
+            self.sources,
+            today_str="2026-12-05",
+            topic_need={t: 1.0 for t in self.profile.topics},
+            seen={},
+            queue=[],
+            steering={},
+        )
+        self.assertEqual(empty, [])
+
+        # Build 12 old core/trusted items + 1 too-recent + 1 experimental
+        idx_items = [
+            Item(
+                item_id=f"arch_{i:02d}",
+                url=f"https://bankunderground.co.uk/2026/06/{i+1:02d}/rbi-repo-rates-{i}",
+                title=f"Archive topic {i}: central bank repo rate study word{i} alpha{i} beta{i}",
+                source_id="bank-underground",
+                published=f"2026-06-{i+1:02d}",
+                excerpt="Monetary policy and RBI repo rate dynamics.",
+                kind="explainer",
+                region="global",
+                tier="trusted",
+                access="free",
+                lane="archive",
+                source_name="Bank Underground",
+            )
+            for i in range(12)
+        ]
+        idx_items.append(
+            Item(
+                item_id="too_recent",
+                url="https://bankunderground.co.uk/2026/11/25/recent-repo",
+                title="Recent repo rate update within 30 days",
+                source_id="bank-underground",
+                published="2026-11-25",
+                excerpt="Monetary policy and RBI repo rate.",
+                kind="explainer",
+                region="global",
+                tier="trusted",
+                access="free",
+                lane="archive",
+                source_name="Bank Underground",
+            )
+        )
+        idx_items.append(
+            Item(
+                item_id="exp_tier",
+                url="https://example.com/2026/05/01/exp-repo",
+                title="Experimental repo rate blog post",
+                source_id="bank-underground",
+                published="2026-05-01",
+                excerpt="Monetary policy and RBI repo rate.",
+                kind="explainer",
+                region="global",
+                tier="experimental",
+                access="free",
+                lane="archive",
+                source_name="Bank Underground",
+            )
+        )
+
+        need = {t: 0.0 for t in self.profile.topics}
+        need["central-banking-rates"] = 1.0
+
+        day1_a = build_archive_lane(
+            idx_items,
+            self.profile,
+            self.sources,
+            today_str="2026-12-05",
+            topic_need=need,
+            seen={},
+            queue=[],
+            steering={},
+        )
+        day1_b = build_archive_lane(
+            idx_items,
+            self.profile,
+            self.sources,
+            today_str="2026-12-05",
+            topic_need=need,
+            seen={},
+            queue=[],
+            steering={},
+        )
+        day2 = build_archive_lane(
+            idx_items,
+            self.profile,
+            self.sources,
+            today_str="2026-12-06",
+            topic_need=need,
+            seen={},
+            queue=[],
+            steering={},
+        )
+        self.assertEqual(len(day1_a), 10)
+        self.assertEqual([x.item_id for x in day1_a], [x.item_id for x in day1_b])
+        self.assertNotEqual([x.item_id for x in day1_a], [x.item_id for x in day2])
+        ids_day1 = {x.item_id for x in day1_a}
+        self.assertNotIn("too_recent", ids_day1)
+        self.assertNotIn("exp_tier", ids_day1)
+
+    def test_thread_lane_searches_enabled_archive_index_rows(self) -> None:
+        threads = [
+            {
+                "id": "t_1",
+                "concept": "QT and gilt market dynamics",
+                "type": "curiosity",
+                "status": "open",
+                "boosted": True,
+                "times_searched": 0,
+                "picks_triggered": [],
+                "created": "2026-12-04",
+                "queries": [
+                    "Bank of England QT gilt demand",
+                    "gilt market QT primer explained",
+                    "how quantitative tightening affects gilts",
+                ],
+            }
+        ]
+        archive_hit = Item(
+            item_id="arch_gilt_1",
+            url="https://bankunderground.co.uk/2025/09/10/gilt-qt-liquidity",
+            title="UK gilt liquidity dynamics during quantitative tightening",
+            source_id="bank-underground",
+            published="2025-09-10",
+            excerpt="Bank of England QT impact on gilt demand and yield dynamics.",
+            kind="explainer",
+            region="global",
+            tier="trusted",
+            access="free",
+            lane="archive",
+            source_name="Bank Underground",
+        )
+        res = build_thread_lane(
+            threads,
+            [],
+            [],
+            self.profile,
+            self.sources,
+            None,
+            today_str="2026-12-05",
+            seen={},
+            steering={},
+            index_items=[archive_hit],
+            dry_run=True,
+        )
+        self.assertEqual([it.item_id for it in res.items], ["arch_gilt_1"])
+        self.assertEqual(res.items[0].lane, "thread")
+        self.assertEqual(res.items[0].triggered_by, "t_1")
 
 
 if __name__ == "__main__":

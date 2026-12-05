@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import hashlib
 from datetime import UTC, date, datetime
 from typing import Any
 
@@ -283,6 +284,7 @@ def build_thread_lane(
     today_str: str,
     seen: dict[str, dict[str, Any]],
     steering: dict[str, Any],
+    index_items: list[Item] | None = None,
     dry_run: bool = False,
 ) -> ThreadLaneResult:
     """B8.7 + R8 + R18 thread lane (F5a: 30-day feed corpus + queue pool + arXiv, no index)."""
@@ -332,7 +334,29 @@ def build_thread_lane(
         exclude_queue=False,
     )
     queue_id_set = {it.item_id for it in cleaned_queue}
-    corpus = cleaned_30d + cleaned_queue
+    cleaned_index: list[Item] = []
+    if index_items:
+        idx_copies = [Item(**{**it.to_dict()}) for it in index_items]
+        _apply_keyword_topics(idx_copies, profile, source_hints)
+        cleaned_index = clean_dedup_exclude(
+            idx_copies,
+            today_str=today_str,
+            seen=seen,
+            queue=queue,
+            steering=steering,
+            blocked_domains=profile.blocked_domains,
+            blocked_keywords=profile.blocked_keywords,
+            allow_paywalled=profile.allow_paywalled,
+            title_jaccard=profile.limits.title_jaccard,
+            dedup_window_days=profile.limits.dedup_window_days,
+            exclude_queue=True,
+        )
+    seen_corpus_ids: set[str] = set()
+    corpus: list[Item] = []
+    for it in cleaned_index + cleaned_30d + cleaned_queue:
+        if it.item_id not in seen_corpus_ids:
+            seen_corpus_ids.add(it.item_id)
+            corpus.append(it)
 
     best_by_id: dict[str, tuple[float, Item]] = {}
 
@@ -426,6 +450,77 @@ def build_thread_lane(
         result.thread_scores[it.item_id] = sc
 
     return result
+
+
+def build_archive_lane(
+    index_items: list[Item],
+    profile: ProfileConfig,
+    sources: list[SourceConfig],
+    *,
+    today_str: str,
+    topic_need: dict[str, float],
+    seen: dict[str, dict[str, Any]],
+    queue: list[dict[str, Any]],
+    steering: dict[str, Any],
+) -> list[Item]:
+    """B8.7 archive lane: up to 3 neediest topics (>0), core/trusted, >=30d old, daily shuffle."""
+    if not index_items:
+        return []
+    today = date.fromisoformat(today_str)
+    topic_order = {t: i for i, t in enumerate(profile.topics)}
+    neediest = sorted(
+        [(t, n) for t, n in topic_need.items() if n > 0.0 and t in topic_order],
+        key=lambda kv: (-kv[1], topic_order[kv[0]]),
+    )[:3]
+    if not neediest:
+        return []
+
+    eligible_raw: list[Item] = []
+    for it in index_items:
+        if it.tier not in ("core", "trusted"):
+            continue
+        if not it.published:
+            continue
+        try:
+            pub = date.fromisoformat(it.published[:10])
+        except ValueError:
+            continue
+        if (today - pub).days < 30:
+            continue
+        eligible_raw.append(Item(**{**it.to_dict(), "lane": "archive"}))
+
+    if not eligible_raw:
+        return []
+
+    source_hints = {s.id: s.topic_hints for s in sources}
+    _apply_keyword_topics(eligible_raw, profile, source_hints)
+    cleaned = clean_dedup_exclude(
+        eligible_raw,
+        today_str=today_str,
+        seen=seen,
+        queue=queue,
+        steering=steering,
+        blocked_domains=profile.blocked_domains,
+        blocked_keywords=profile.blocked_keywords,
+        allow_paywalled=profile.allow_paywalled,
+        title_jaccard=profile.limits.title_jaccard,
+        dedup_window_days=profile.limits.dedup_window_days,
+        exclude_queue=True,
+    )
+
+    picked: list[Item] = []
+    picked_ids: set[str] = set()
+    for topic_name, _ in neediest:
+        matching = [it for it in cleaned if topic_name in it.topics]
+        matching.sort(
+            key=lambda it: hashlib.sha1(f"{it.item_id}{today_str}".encode()).hexdigest()
+        )
+        for it in matching[:10]:
+            if it.item_id not in picked_ids:
+                it.lane = "archive"
+                picked.append(it)
+                picked_ids.add(it.item_id)
+    return picked
 
 
 def merge_lanes(lanes: dict[str, list[Item]]) -> dict[str, list[Item]]:
@@ -612,12 +707,14 @@ def gather_f2_lanes(
     steering: dict[str, Any],
     today_str: str,
     threads: list[dict[str, Any]] | None = None,
+    index_items: list[Item] | None = None,
+    topic_need: dict[str, float] | None = None,
     http: PoliteHttpClient | None = None,
     arxiv_client: ArxivClient | None = None,
     now: datetime | None = None,
     dry_run: bool = False,
 ) -> GatherResult:
-    """Fetch enabled feeds, arXiv research lane, and F5a thread lane (no archive index yet)."""
+    """Fetch enabled feeds, arXiv research lane, thread lane, and archive lane."""
     client = http or PoliteHttpClient(
         profile.owner_github_username,
         timeout_seconds=profile.limits.fetch_timeout_seconds,
@@ -698,6 +795,7 @@ def gather_f2_lanes(
         research_items = []
         warnings.append(f"arxiv_failed: {str(exc)[:160]}")
 
+    idx_pool = index_items or []
     th_res = build_thread_lane(
         threads or [],
         raw_feed_items,
@@ -708,16 +806,32 @@ def gather_f2_lanes(
         today_str=today_str,
         seen=seen,
         steering=steering,
+        index_items=idx_pool,
         dry_run=dry_run,
     )
     warnings.extend(th_res.warnings)
+
+    archive_items = (
+        build_archive_lane(
+            idx_pool,
+            profile,
+            sources,
+            today_str=today_str,
+            topic_need=topic_need,
+            seen=seen,
+            queue=queue,
+            steering=steering,
+        )
+        if idx_pool and topic_need is not None
+        else []
+    )
 
     return GatherResult(
         lanes={
             "fresh": fresh_items,
             "research": research_items,
             "thread": th_res.items,
-            "archive": [],
+            "archive": archive_items,
         },
         source_logs=source_logs,
         warnings=warnings,

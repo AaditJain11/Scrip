@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 from scrip.candidates import gather_f2_lanes, prefilter_candidates
 from scrip.config import load_profile, load_sources
 from scrip.expiry import expire_overdue_picks
+from scrip.index import load_archive_index
 from scrip.issues import (
     GitHubClient,
     create_pick_issues_idempotent,
@@ -182,7 +183,16 @@ def run_daily(
             write_json_atomic(base / "threads.json", threads)
     open_threads = [t for t in threads if t.get("status") in ("open", "stale")]
 
-    # Step 7: Fetch feeds + arXiv research lane
+    topic_need = compute_topic_need(
+        stats,
+        profile.topics,
+        steering,
+        today_str,
+        topic_window_days=profile.limits.topic_window_days,
+    )
+    index_items = load_archive_index(base, sources)
+
+    # Step 7: Fetch feeds + arXiv research lane + thread/archive lanes
     gather = gather_f2_lanes(
         profile,
         sources,
@@ -192,6 +202,8 @@ def run_daily(
         steering=steering,
         today_str=today_str,
         threads=threads,
+        index_items=index_items,
+        topic_need=topic_need,
         http=http_client,
         arxiv_client=arxiv_client,
         now=ref_now.astimezone(UTC),
@@ -235,13 +247,6 @@ def run_daily(
             return run_log, 1
 
     # Step 8: Pre-filter
-    topic_need = compute_topic_need(
-        stats,
-        profile.topics,
-        steering,
-        today_str,
-        topic_window_days=profile.limits.topic_window_days,
-    )
     region_share_7d = compute_region_share_7d(
         stats,
         today_str,

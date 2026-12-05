@@ -1,0 +1,52 @@
+name: Scrip Index
+
+on:
+  schedule:
+    # Sundays 02:00 UTC = 07:30 IST
+    - cron: "0 2 * * 0"
+  workflow_dispatch:
+
+concurrency:
+  group: scrip-state
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  issues: write
+
+jobs:
+  index:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Run Scrip weekly archive indexer
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python -m scrip.index
+      - name: Commit index and source state updates
+        run: |
+          git config user.name "scrip-bot"
+          git config user.email "scrip-bot@users.noreply.github.com"
+          git add source_state.json
+          if [ -d index ]; then
+            git add index/
+          fi
+          if git diff --cached --quiet; then
+            echo "No index changes to commit."
+            exit 0
+          fi
+          RUN_DATE=$(TZ=Asia/Kolkata date +%Y-%m-%d)
+          git commit -m "chore: scrip index ${RUN_DATE}"
+          for i in 1 2 3; do
+            if git push; then
+              exit 0
+            fi
+            git pull --rebase origin main
+          done
+          exit 1
