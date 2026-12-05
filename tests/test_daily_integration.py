@@ -279,5 +279,82 @@ class TestDailyIntegration(unittest.TestCase):
         self.assertEqual(seen_flags, [False, True])
 
 
+    def test_r38_run_log_records_trigger_for_schedule_dispatch_and_local(self) -> None:
+        import os
+
+        from scrip.daily import _resolve_trigger
+
+        with patch.dict(os.environ, {"GITHUB_EVENT_NAME": "schedule"}, clear=False):
+            self.assertEqual(_resolve_trigger(), "schedule")
+
+        with patch.dict(os.environ, {"GITHUB_EVENT_NAME": "workflow_dispatch"}, clear=False):
+            self.assertEqual(_resolve_trigger(), "workflow_dispatch")
+
+        env_without = {k: v for k, v in os.environ.items() if k != "GITHUB_EVENT_NAME"}
+        with patch.dict(os.environ, env_without, clear=True):
+            self.assertEqual(_resolve_trigger(), "local")
+
+        # Verify run_daily writes trigger and thread_deep_skipped_low_score for all 3 values
+        rss_bytes = (FIXTURES / "rss2_sample.xml").read_bytes()
+        for env_val, expected in (
+            ("schedule", "schedule"),
+            ("workflow_dispatch", "workflow_dispatch"),
+            (None, "local"),
+        ):
+            with tempfile.TemporaryDirectory() as td:
+                repo = Path(td)
+                for fn in ("profile.yaml", "sources.yaml"):
+                    shutil.copy(REPO_ROOT / fn, repo / fn)
+                for fn in (
+                    "seen.json",
+                    "stats.json",
+                    "topics.json",
+                    "steering.json",
+                    "source_state.json",
+                    "queue.json",
+                    "threads.json",
+                ):
+                    shutil.copy(REPO_ROOT / fn, repo / fn)
+                (repo / "runs").mkdir(exist_ok=True)
+                (repo / "notes").mkdir(exist_ok=True)
+
+                http_sess = MagicMock()
+                http_resp = MagicMock(status_code=200, content=rss_bytes, headers={})
+                http_resp.iter_content.side_effect = lambda **_: iter([rss_bytes])
+                http_sess.get.return_value = http_resp
+                http_client = PoliteHttpClient(
+                    "AaditJain11", session=http_sess, sleep_fn=lambda _: None
+                )
+
+                arxiv = MagicMock()
+                arxiv.fetch_recent.return_value = []
+                arxiv.search_query.return_value = []
+
+                gh_sess = _FakeGitHubSession()
+                gh = GitHubClient(repo="AaditJain11/Scrip", token="tok", session=gh_sess)
+                fixed_now = datetime(2026, 12, 5, 1, 30, tzinfo=UTC)
+
+                base_env = {k: v for k, v in os.environ.items() if k != "GITHUB_EVENT_NAME"}
+                if env_val is not None:
+                    base_env["GITHUB_EVENT_NAME"] = env_val
+
+                with patch.dict(os.environ, base_env, clear=True):
+                    log, code = run_daily(
+                        root=repo,
+                        dry_run=False,
+                        now=fixed_now,
+                        llm_client=None,
+                        http_client=http_client,
+                        arxiv_client=arxiv,
+                        gh_client=gh,
+                    )
+                self.assertEqual(code, 0)
+                self.assertEqual(log["trigger"], expected)
+                self.assertIs(log["thread_deep_skipped_low_score"], False)
+                saved = read_json(repo / "runs" / "2026-12-05.log.json")
+                self.assertEqual(saved["trigger"], expected)
+                self.assertIs(saved["thread_deep_skipped_low_score"], False)
+
+
 if __name__ == "__main__":
     unittest.main()

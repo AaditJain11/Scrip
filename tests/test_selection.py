@@ -337,5 +337,112 @@ class TestSelection(unittest.TestCase):
         self.assertEqual(deep.why_picked, "Matches your thread t_1 (gilt QT) from 2026-12-01.")
 
 
+    def test_r37_thread_deep_floor_at_0_49_vs_0_50_and_skim_rule_and_log_flag(self) -> None:
+        threads = [
+            {
+                "id": "t_1",
+                "concept": "QT and gilt market dynamics",
+                "type": "open_question",
+                "status": "open",
+                "created": "2026-12-04",
+            }
+        ]
+        items = [
+            _mk(
+                "th_deep",
+                kind="explainer",
+                region="india",
+                source_id="varsity",
+                lane="thread",
+                topics=["fixed-income-credit"],
+                triggered_by="t_1",
+            ),
+            _mk(
+                "fr_deep",
+                kind="analysis",
+                region="india",
+                source_id="daily-brief",
+                lane="fresh",
+                topics=["macro-economy"],
+            ),
+            _mk(
+                "fr_skim1",
+                kind="explainer",
+                region="india",
+                source_id="finshots",
+                lane="fresh",
+                topics=["equity-markets"],
+            ),
+            _mk(
+                "fr_skim2",
+                kind="story",
+                region="india",
+                source_id="z-connect",
+                lane="fresh",
+                topics=["business-stories"],
+            ),
+        ]
+        need = {t: 0.5 for t in self.profile.topics}
+
+        # Case 1: s = 0.49 -> floor skips thread item for deep, sets flag True,
+        # and B9 step 5 still places the thread item as a skim.
+        scores_49 = {
+            "th_deep": (0.49, "weak match"),
+            "fr_deep": (0.85, "strong fresh"),
+            "fr_skim1": (0.70, "good"),
+            "fr_skim2": (0.60, "ok"),
+        }
+        res_49 = select_picks(
+            items,
+            scores_49,
+            self.profile,
+            topic_need=need,
+            region_share_7d=0.20,
+            today_str="2026-12-05",
+            open_threads=threads,
+        )
+        deep_49 = [p for p in res_49.picks if p.role == "deep"]
+        skims_49 = [p for p in res_49.picks if p.role == "skim"]
+        self.assertEqual(deep_49[0].item.item_id, "fr_deep")
+        self.assertTrue(res_49.thread_deep_skipped_low_score)
+        self.assertIn("th_deep", [p.item.item_id for p in skims_49])
+
+        # Case 2: s = 0.50 -> meets floor, thread item becomes deep, flag False.
+        scores_50 = {**scores_49, "th_deep": (0.50, "meets floor")}
+        res_50 = select_picks(
+            items,
+            scores_50,
+            self.profile,
+            topic_need=need,
+            region_share_7d=0.20,
+            today_str="2026-12-05",
+            open_threads=threads,
+        )
+        deep_50 = [p for p in res_50.picks if p.role == "deep"]
+        self.assertEqual(deep_50[0].item.item_id, "th_deep")
+        self.assertFalse(res_50.thread_deep_skipped_low_score)
+
+        # Case 3: s = 0.49 but thread item STILL has highest adj overall
+        # -> floor did not change the outcome, so flag remains False.
+        scores_unchanged = {
+            "th_deep": (0.49, "best overall anyway"),
+            "fr_deep": (0.40, "lower"),
+            "fr_skim1": (0.35, "lower"),
+            "fr_skim2": (0.30, "lower"),
+        }
+        res_unchanged = select_picks(
+            items,
+            scores_unchanged,
+            self.profile,
+            topic_need=need,
+            region_share_7d=0.20,
+            today_str="2026-12-05",
+            open_threads=threads,
+        )
+        deep_u = [p for p in res_unchanged.picks if p.role == "deep"]
+        self.assertEqual(deep_u[0].item.item_id, "th_deep")
+        self.assertFalse(res_unchanged.thread_deep_skipped_low_score)
+
+
 if __name__ == "__main__":
     unittest.main()

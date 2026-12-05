@@ -72,6 +72,12 @@ def _increment_stats_for_picks(
         by_kind[it.kind] = int(by_kind.get(it.kind, 0)) + 1
 
 
+def _resolve_trigger() -> str:
+    """R38: GITHUB_EVENT_NAME (schedule, workflow_dispatch) or 'local' when unset."""
+    raw = (os.environ.get("GITHUB_EVENT_NAME") or "").strip()
+    return raw or "local"
+
+
 def _open_scrip_error_once(gh_client: GitHubClient, today_str: str) -> int | None:
     """Open [scrip-error] all sources failed on <date> at most once per date (R6)."""
     title = f"[scrip-error] all sources failed on {today_str}"
@@ -202,6 +208,7 @@ def run_daily(
             finished_at = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
             run_log = {
                 "date": today_str,
+                "trigger": _resolve_trigger(),
                 "started_at": started_at,
                 "finished_at": finished_at,
                 "sources": gather.source_logs,
@@ -220,6 +227,7 @@ def run_daily(
                     today_str,
                     topic_window_days=profile.limits.topic_window_days,
                 ),
+                "thread_deep_skipped_low_score": False,
                 "warnings": warnings,
             }
             if not dry_run:
@@ -301,12 +309,14 @@ def run_daily(
         return (
             {
                 "date": today_str,
+                "trigger": _resolve_trigger(),
                 "lane_counts": {k: len(v) for k, v in gather.lanes.items()},
                 "threads_searched": gather.thread_debug,
                 "prefilter_count": len(shortlist),
                 "llm_calls": llm.calls_used if llm is not None else 0,
                 "llm_degraded": llm_degraded,
                 "region_share_7d": region_share_7d,
+                "thread_deep_skipped_low_score": sel.thread_deep_skipped_low_score,
                 "warnings": warnings,
                 "picks": [
                     {
@@ -375,6 +385,7 @@ def run_daily(
     finished_at = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     run_log = {
         "date": today_str,
+        "trigger": _resolve_trigger(),
         "started_at": started_at,
         "finished_at": finished_at,
         "sources": gather.source_logs,
@@ -397,6 +408,7 @@ def run_daily(
         ],
         "region_share_7d": region_share_7d,
         "topic_need": topic_need,
+        "thread_deep_skipped_low_score": sel.thread_deep_skipped_low_score,
         "warnings": warnings,
     }
     write_json_atomic(base / "runs" / f"{today_str}.log.json", run_log)

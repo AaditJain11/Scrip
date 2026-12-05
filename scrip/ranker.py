@@ -51,6 +51,7 @@ class SelectionResult:
     picks: list[Pick]
     warnings: list[str] = field(default_factory=list)
     llm_degraded: bool = False
+    thread_deep_skipped_low_score: bool = False
 
 
 def heuristic_score(pre_score: float) -> float:
@@ -447,6 +448,7 @@ def select_picks(
         else:
             skim_filled += 1
 
+    thread_deep_skipped_low_score = False
     while deep_filled < deep_slots:
         eligible = [
             it
@@ -457,8 +459,19 @@ def select_picks(
         ]
         if not eligible:
             break
+        best_all = sorted(eligible, key=_sort_key)[0]
         thread_elig = [it for it in eligible if it.lane == "thread"]
-        chosen = sorted(thread_elig or eligible, key=_sort_key)[0]
+        if thread_elig:
+            best_thread = sorted(thread_elig, key=_sort_key)[0]
+            best_thread_s = scores.get(best_thread.item_id, (0.0, ""))[0]
+            if best_thread_s >= 0.5:
+                chosen = best_thread
+            else:
+                chosen = best_all
+                if chosen.item_id != best_thread.item_id:
+                    thread_deep_skipped_low_score = True
+        else:
+            chosen = best_all
         base_s, reason = scores.get(chosen.item_id, (0.0, ""))
         picks.append(
             Pick(
@@ -627,4 +640,9 @@ def select_picks(
     if not picks:
         warnings.append("zero_picks_selected")
 
-    return SelectionResult(picks=picks, warnings=warnings, llm_degraded=llm_degraded)
+    return SelectionResult(
+        picks=picks,
+        warnings=warnings,
+        llm_degraded=llm_degraded,
+        thread_deep_skipped_low_score=thread_deep_skipped_low_score,
+    )
