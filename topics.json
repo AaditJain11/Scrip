@@ -479,5 +479,21 @@
       "regulation-policy"
     ],
     "date": "2026-12-04"
+  },
+  "a59a290cc4ec": {
+    "kind": "news",
+    "topics": [
+      "commodities-energy",
+      "business-stories"
+    ],
+    "date": "2026-12-05"
+  },
+  "94754e3f5978": {
+    "kind": "news",
+    "topics": [
+      "corporate-finance-valuation",
+      "business-stories"
+    ],
+    "date": "2026-12-05"
   }
 }

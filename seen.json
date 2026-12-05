@@ -26,5 +26,19 @@
     "lane": "fresh",
     "source_id": "finshots",
     "title": "As we prepare for 6G, has 5G even paid off?"
+  },
+  "d9e21fed6ca7": {
+    "status": "expired",
+    "date": "2026-12-05",
+    "lane": "fresh",
+    "source_id": "daily-brief",
+    "title": "Weekly Tidbits #15"
+  },
+  "arxiv:2612.05081": {
+    "status": "expired",
+    "date": "2026-12-05",
+    "lane": "research",
+    "source_id": "arxiv",
+    "title": "Symbolic Knowledge Distillation for Auditable Credit Scoring at GXS Bank"
   }
 }

@@ -13,8 +13,10 @@
     "status": "open",
     "created": "2026-12-04",
     "source_note": "notes/2026-12-04-how-elastic-is-the-gilt-market-estimatin-99c1b5.md",
-    "times_searched": 1,
-    "picks_triggered": [],
+    "times_searched": 2,
+    "picks_triggered": [
+      "arxiv:2403.08811"
+    ],
     "addressed_by": null,
     "resolution_confidence": null,
     "stale_since": null,

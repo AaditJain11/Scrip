@@ -26,6 +26,30 @@
         "analysis": 1,
         "explainer": 1
       }
+    },
+    "2026-12-05": {
+      "picks": 3,
+      "notes": 0,
+      "expired": 2,
+      "skipped": 0,
+      "by_region": {
+        "india": 2,
+        "global": 1
+      },
+      "by_topic": {
+        "fixed-income-credit": 1,
+        "corporate-finance-valuation": 1,
+        "equity-markets": 1
+      },
+      "by_lane": {
+        "thread": 1,
+        "fresh": 2
+      },
+      "by_kind": {
+        "research": 1,
+        "explainer": 1,
+        "news": 1
+      }
     }
   }
 }

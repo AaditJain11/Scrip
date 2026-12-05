@@ -1,0 +1,117 @@
+{
+  "date": "2026-12-05",
+  "started_at": "2026-12-05T05:04:29Z",
+  "finished_at": "2026-12-05T05:05:19Z",
+  "sources": [
+    {
+      "id": "aftermarket-report",
+      "status": "ok",
+      "items": 20,
+      "error": null
+    },
+    {
+      "id": "daily-brief",
+      "status": "ok",
+      "items": 14,
+      "error": null
+    },
+    {
+      "id": "varsity",
+      "status": "ok",
+      "items": 15,
+      "error": null
+    },
+    {
+      "id": "z-connect",
+      "status": "ok",
+      "items": 50,
+      "error": null
+    },
+    {
+      "id": "finshots",
+      "status": "ok",
+      "items": 15,
+      "error": null
+    },
+    {
+      "id": "damodaran",
+      "status": "ok",
+      "items": 25,
+      "error": null
+    },
+    {
+      "id": "bank-underground",
+      "status": "ok",
+      "items": 10,
+      "error": null
+    }
+  ],
+  "lane_counts": {
+    "fresh": 12,
+    "research": 29,
+    "thread": 15,
+    "archive": 0
+  },
+  "threads_searched": [
+    "t_1"
+  ],
+  "prefilter_count": 40,
+  "llm_calls": 2,
+  "llm_degraded": false,
+  "picks": [
+    {
+      "item_id": "arxiv:2403.08811",
+      "role": "deep",
+      "lane": "thread",
+      "source_id": "arxiv",
+      "region": "global",
+      "topics": [
+        "fixed-income-credit",
+        "personal-finance-investing",
+        "regulation-policy"
+      ],
+      "why_picked": "Matches your thread t_1 (QT and gilt market dynamics) from 2026-12-04."
+    },
+    {
+      "item_id": "c151ad4e21b9",
+      "role": "skim",
+      "lane": "fresh",
+      "source_id": "finshots",
+      "region": "india",
+      "topics": [
+        "corporate-finance-valuation",
+        "business-stories"
+      ],
+      "why_picked": "New from Finshots (trusted source). (wildcard)"
+    },
+    {
+      "item_id": "d369ec545803",
+      "role": "skim",
+      "lane": "fresh",
+      "source_id": "aftermarket-report",
+      "region": "india",
+      "topics": [
+        "equity-markets",
+        "central-banking-rates"
+      ],
+      "why_picked": "New from Aftermarket Report (trusted source)."
+    }
+  ],
+  "region_share_7d": 0.3333333333333333,
+  "topic_need": {
+    "macro-economy": 0.0,
+    "central-banking-rates": 1.0,
+    "equity-markets": 0.0,
+    "fixed-income-credit": 0.0,
+    "banking-financial-system": 0.0,
+    "derivatives-risk": 1.0,
+    "corporate-finance-valuation": 1.0,
+    "personal-finance-investing": 1.0,
+    "regulation-policy": 1.0,
+    "commodities-energy": 1.0,
+    "fintech-payments": 0.0,
+    "quant-research": 1.0,
+    "business-stories": 1.0
+  },
+  "warnings": []
+}
