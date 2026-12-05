@@ -2,5 +2,7 @@
   "more": {
     "commodities-energy": "2026-12-12"
   },
-  "mute": {}
+  "mute": {
+    "fintech-payments": "2027-01-04"
+  }
 }
