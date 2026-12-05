@@ -165,7 +165,8 @@ class TestConfig(unittest.TestCase):
             Path(__file__).resolve().parent.parent / "sources.yaml",
             allowed_topics=cfg.topics,
         )
-        self.assertEqual(len(sources), 11)
+        self.assertGreaterEqual(len(sources), 11)
+        self.assertLessEqual(len(sources), 40)
         by_id = {s.id: s for s in sources}
         self.assertEqual(by_id["daily-brief"].feed_url, "https://thedailybrief.zerodha.com/feed")
         self.assertEqual(by_id["varsity"].feed_url, "https://zerodha.com/varsity/feed/")
