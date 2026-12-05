@@ -1,8 +1,8 @@
 {
   "date": "2026-12-05",
-  "trigger": "workflow_dispatch",
-  "started_at": "2026-12-05T05:14:28Z",
-  "finished_at": "2026-12-05T05:17:10Z",
+  "trigger": "schedule",
+  "started_at": "2026-12-05T09:42:45Z",
+  "finished_at": "2026-12-05T09:45:22Z",
   "sources": [
     {
       "id": "aftermarket-report",
@@ -48,16 +48,16 @@
     }
   ],
   "lane_counts": {
-    "fresh": 12,
+    "fresh": 11,
     "research": 29,
-    "thread": 15,
+    "thread": 14,
     "archive": 0
   },
   "threads_searched": [
     "t_1"
   ],
   "prefilter_count": 40,
-  "llm_calls": 2,
+  "llm_calls": 1,
   "llm_degraded": false,
   "picks": [],
   "region_share_7d": 0.3333333333333333,
@@ -78,7 +78,6 @@
   },
   "thread_deep_skipped_low_score": false,
   "warnings": [
-    "rank_fallback: lite_model",
     "idempotent_skipped:3"
   ]
 }
