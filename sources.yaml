@@ -7,10 +7,14 @@
   default_kind: news
   kind_mode: fixed
   access: free
-  topic_hints: [equity-markets, macro-economy]
-  archive: {enabled: false, type: sitemap, url: "https://aftermarketreport.zerodha.com/sitemap.xml"}
+  topic_hints:
+  - equity-markets
+  - macro-economy
+  archive:
+    enabled: false
+    type: sitemap
+    url: https://aftermarketreport.zerodha.com/sitemap.xml
   enabled: true
-
 - id: daily-brief
   name: The Daily Brief
   homepage: https://thedailybrief.zerodha.com
@@ -20,10 +24,15 @@
   default_kind: analysis
   kind_mode: auto
   access: free
-  topic_hints: [macro-economy, equity-markets, business-stories]
-  archive: {enabled: false, type: sitemap, url: "https://thedailybrief.zerodha.com/sitemap.xml"}
+  topic_hints:
+  - macro-economy
+  - equity-markets
+  - business-stories
+  archive:
+    enabled: false
+    type: sitemap
+    url: https://thedailybrief.zerodha.com/sitemap.xml
   enabled: true
-
 - id: varsity
   name: Zerodha Varsity
   homepage: https://zerodha.com/varsity
@@ -33,10 +42,14 @@
   default_kind: explainer
   kind_mode: fixed
   access: free
-  topic_hints: [personal-finance-investing, equity-markets]
-  archive: {enabled: false, type: sitemap, url: "https://zerodha.com/sitemap.xml"}
+  topic_hints:
+  - personal-finance-investing
+  - equity-markets
+  archive:
+    enabled: false
+    type: sitemap
+    url: https://zerodha.com/sitemap.xml
   enabled: true
-
 - id: z-connect
   name: Z-Connect
   homepage: https://zerodha.com/z-connect
@@ -46,10 +59,14 @@
   default_kind: analysis
   kind_mode: auto
   access: free
-  topic_hints: [equity-markets, regulation-policy]
-  archive: {enabled: false, type: sitemap, url: "https://zerodha.com/sitemap.xml"}
+  topic_hints:
+  - equity-markets
+  - regulation-policy
+  archive:
+    enabled: false
+    type: sitemap
+    url: https://zerodha.com/sitemap.xml
   enabled: true
-
 - id: finshots
   name: Finshots
   homepage: https://finshots.in
@@ -59,10 +76,14 @@
   default_kind: news
   kind_mode: auto
   access: unknown
-  topic_hints: [macro-economy, business-stories]
-  archive: {enabled: false, type: sitemap, url: "https://finshots.in/sitemap.xml"}
+  topic_hints:
+  - macro-economy
+  - business-stories
+  archive:
+    enabled: false
+    type: sitemap
+    url: https://finshots.in/sitemap.xml
   enabled: true
-
 - id: rbi
   name: RBI publications
   homepage: https://www.rbi.org.in
@@ -72,10 +93,14 @@
   default_kind: research
   kind_mode: auto
   access: free
-  topic_hints: [central-banking-rates, banking-financial-system]
-  archive: {enabled: false, type: none, url: null}
+  topic_hints:
+  - central-banking-rates
+  - banking-financial-system
+  archive:
+    enabled: false
+    type: none
+    url: null
   enabled: false
-
 - id: sebi
   name: SEBI
   homepage: https://www.sebi.gov.in
@@ -85,10 +110,14 @@
   default_kind: research
   kind_mode: fixed
   access: free
-  topic_hints: [regulation-policy, equity-markets]
-  archive: {enabled: false, type: none, url: null}
+  topic_hints:
+  - regulation-policy
+  - equity-markets
+  archive:
+    enabled: false
+    type: none
+    url: null
   enabled: false
-
 - id: damodaran
   name: Musings on Markets
   homepage: https://aswathdamodaran.blogspot.com
@@ -98,10 +127,14 @@
   default_kind: explainer
   kind_mode: auto
   access: free
-  topic_hints: [corporate-finance-valuation, equity-markets]
-  archive: {enabled: false, type: sitemap, url: "https://aswathdamodaran.blogspot.com/sitemap.xml"}
+  topic_hints:
+  - corporate-finance-valuation
+  - equity-markets
+  archive:
+    enabled: false
+    type: sitemap
+    url: https://aswathdamodaran.blogspot.com/sitemap.xml
   enabled: true
-
 - id: bis
   name: Bank for International Settlements
   homepage: https://www.bis.org
@@ -111,10 +144,14 @@
   default_kind: research
   kind_mode: fixed
   access: free
-  topic_hints: [central-banking-rates, banking-financial-system]
-  archive: {enabled: false, type: none, url: null}
+  topic_hints:
+  - central-banking-rates
+  - banking-financial-system
+  archive:
+    enabled: false
+    type: none
+    url: null
   enabled: false
-
 - id: imf
   name: IMF
   homepage: https://www.imf.org
@@ -124,10 +161,14 @@
   default_kind: research
   kind_mode: auto
   access: free
-  topic_hints: [macro-economy, central-banking-rates]
-  archive: {enabled: false, type: none, url: null}
+  topic_hints:
+  - macro-economy
+  - central-banking-rates
+  archive:
+    enabled: false
+    type: none
+    url: null
   enabled: false
-
 - id: bank-underground
   name: Bank Underground
   homepage: https://bankunderground.co.uk
@@ -137,6 +178,26 @@
   default_kind: analysis
   kind_mode: auto
   access: free
-  topic_hints: [central-banking-rates, macro-economy]
-  archive: {enabled: false, type: sitemap, url: "https://bankunderground.co.uk/sitemap.xml"}
+  topic_hints:
+  - central-banking-rates
+  - macro-economy
+  archive:
+    enabled: false
+    type: sitemap
+    url: https://bankunderground.co.uk/sitemap.xml
+  enabled: true
+- id: marginalrevolution-com
+  name: Marginal REVOLUTION
+  homepage: https://marginalrevolution.com/
+  feed_url: https://marginalrevolution.com/feed
+  region: global
+  tier: trusted
+  default_kind: analysis
+  kind_mode: auto
+  access: unknown
+  topic_hints: []
+  archive:
+    enabled: false
+    type: none
+    url: null
   enabled: true
