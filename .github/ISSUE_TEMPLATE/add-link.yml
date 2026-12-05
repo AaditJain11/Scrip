@@ -1,0 +1,55 @@
+name: Add Link
+description: Add any finance article URL to Scrip (log a note now or queue for later)
+labels: ["scrip", "add-link"]
+body:
+  - type: input
+    id: url
+    attributes:
+      label: Link (https URL)
+      placeholder: https://example.com/article
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Action
+      options:
+        - read
+        - queue
+    validations:
+      required: true
+  - type: dropdown
+    id: region
+    attributes:
+      label: Region
+      options:
+        - india
+        - global
+    validations:
+      required: true
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Kind
+      options:
+        - news
+        - analysis
+        - explainer
+        - research
+        - story
+    validations:
+      required: true
+  - type: textarea
+    id: understood
+    attributes:
+      label: Understood
+      placeholder: Optional — what you understood (if Action is read)
+    validations:
+      required: false
+  - type: textarea
+    id: gaps
+    attributes:
+      label: Gaps
+      placeholder: Optional — open questions or things you want to know more about
+    validations:
+      required: false

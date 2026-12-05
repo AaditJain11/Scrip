@@ -321,9 +321,51 @@ class TestF6aCommands(unittest.TestCase):
             repo = _setup_repo(Path(td))
             prof = load_profile(repo / "profile.yaml")
 
-            for cmd in ("later", "/promote abc123", "/unqueue abc123"):
-                out = handle_issue_comment_event(_comment_event(cmd), prof, repo_root=repo)
-                self.assertEqual(out.confirmation, "That command is not available yet.")
+            out_lat = handle_issue_comment_event(_comment_event("later"), prof, repo_root=repo)
+            self.assertEqual(out_lat.action, "queued")
+            self.assertIn("Queued `x1`", out_lat.confirmation)
+
+            out_pr = handle_issue_comment_event(
+                _comment_event("/promote x1 deep"), prof, repo_root=repo
+            )
+            self.assertEqual(out_pr.confirmation, "Promoted `x1` as deep for the next daily run.")
+            self.assertEqual(read_json(repo / "queue.json")[0]["promote"], "deep")
+
+            out_uq = handle_issue_comment_event(
+                _comment_event("/unqueue x1"), prof, repo_root=repo
+            )
+            self.assertEqual(out_uq.confirmation, "Removed `x1` from queue.")
+            self.assertEqual(read_json(repo / "queue.json"), [])
+
+            out_uqm = handle_issue_comment_event(
+                _comment_event("/promote missing_id"), prof, repo_root=repo
+            )
+            self.assertIn("Unknown queued item", out_uqm.confirmation)
+
+            from scrip.store import write_json_atomic
+
+            full_q = [
+                {
+                    "item_id": f"q{i:02d}",
+                    "title": f"Queued Paper {i}",
+                    "url": f"https://example.com/q{i}",
+                    "source_id": "finshots",
+                    "kind": "analysis",
+                    "region": "india",
+                    "tier": "trusted",
+                    "access": "free",
+                    "topics": [],
+                    "excerpt": "",
+                    "queued_on": f"2026-11-{i % 28 + 1:02d}",
+                    "promote": None,
+                }
+                for i in range(50)
+            ]
+            write_json_atomic(repo / "queue.json", full_q)
+            out_full = handle_issue_comment_event(_comment_event("later"), prof, repo_root=repo)
+            self.assertEqual(out_full.action, "queue_refused")
+            self.assertIn("Queue is full (50/50)", out_full.confirmation)
+            self.assertIn("Oldest 5 queued items:", out_full.confirmation)
 
             out_u = handle_issue_comment_event(_comment_event("/bogus"), prof, repo_root=repo)
             self.assertEqual(out_u.confirmation, VALID_COMMANDS_REPLY)

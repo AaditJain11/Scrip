@@ -36,7 +36,7 @@ jobs:
         run: |
           git config user.name "scrip-bot"
           git config user.email "scrip-bot@users.noreply.github.com"
-          git add notes/ seen.json stats.json threads.json sources.yaml steering.json
+          git add notes/ seen.json stats.json threads.json sources.yaml steering.json queue.json
           if git diff --cached --quiet; then
             echo "No state changes to commit."
             exit 0

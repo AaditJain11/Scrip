@@ -18,6 +18,11 @@ import yaml
 from scrip.config import ProfileConfig, load_profile
 from scrip.issues import GitHubClient, parse_issue_metadata
 from scrip.llm import GeminiClient, LLMError, wrap_untrusted_text
+from scrip.queue_mgmt import (
+    enqueue_item,
+    handle_promote_command,
+    handle_unqueue_command,
+)
 from scrip.sources.http import PoliteHttpClient
 from scrip.sources_mgmt import (
     ResolverFn,
@@ -53,10 +58,8 @@ _INLINE_GAPS_RE = re.compile(
 _THREAD_SLASH_RE = re.compile(r"^/(resolve|drop|boost)(?:\s+(.*))?$", re.IGNORECASE)
 _STEERING_SLASH_RE = re.compile(r"^/(more|mute)(?:\s+(.*))?$", re.IGNORECASE)
 _SOURCE_SLASH_RE = re.compile(r"^/source(?:\s+(.*))?$", re.IGNORECASE)
-_DEFERRED_SLASH_RE = re.compile(
-    r"^/(?:promote|unqueue)(?:\s+.*)?$",
-    re.IGNORECASE,
-)
+_PROMOTE_SLASH_RE = re.compile(r"^/promote(?:\s+(.*))?$", re.IGNORECASE)
+_UNQUEUE_SLASH_RE = re.compile(r"^/unqueue(?:\s+(.*))?$", re.IGNORECASE)
 _NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
 
 VALID_COMMANDS_REPLY = (
@@ -464,11 +467,33 @@ def handle_issue_comment_event(
                 gh_client.add_comment(issue_number, msg)
             return CommentOutcome(action="slash_cmd", confirmation=msg)
 
-        if _DEFERRED_SLASH_RE.match(stripped):
-            msg = "That command is not available yet."
+        m_prom = _PROMOTE_SLASH_RE.match(stripped)
+        if m_prom:
+            args = (m_prom.group(1) or "").strip()
+            queue_path = repo_root / "queue.json"
+            queue = read_json(queue_path, default=[])
+            if not isinstance(queue, list):
+                queue = []
+            changed, msg = handle_promote_command(args, queue)
+            if changed:
+                write_json_atomic(queue_path, queue)
             if gh_client is not None:
                 gh_client.add_comment(issue_number, msg)
-            return CommentOutcome(action="command_stub", confirmation=msg)
+            return CommentOutcome(action="slash_cmd", confirmation=msg)
+
+        m_unq = _UNQUEUE_SLASH_RE.match(stripped)
+        if m_unq:
+            args = (m_unq.group(1) or "").strip()
+            queue_path = repo_root / "queue.json"
+            queue = read_json(queue_path, default=[])
+            if not isinstance(queue, list):
+                queue = []
+            changed, msg = handle_unqueue_command(args, queue)
+            if changed:
+                write_json_atomic(queue_path, queue)
+            if gh_client is not None:
+                gh_client.add_comment(issue_number, msg)
+            return CommentOutcome(action="slash_cmd", confirmation=msg)
 
         if gh_client is not None:
             gh_client.add_comment(issue_number, VALID_COMMANDS_REPLY)
@@ -498,10 +523,42 @@ def handle_issue_comment_event(
 
     shortcut = parse_shortcut(raw_body)
     if shortcut == "later":
-        msg = "That command is not available yet."
+        if issue_state != "open":
+            return CommentOutcome(action="ignored")
+        queue_path = repo_root / "queue.json"
+        queue = read_json(queue_path, default=[])
+        if not isinstance(queue, list):
+            queue = []
+        entry = {
+            "item_id": item_id,
+            "title": title,
+            "url": str(meta.get("url") or ""),
+            "source_id": source_id,
+            "kind": str(meta.get("kind") or "analysis"),
+            "region": str(meta.get("region") or "india"),
+            "tier": str(meta.get("tier") or "trusted"),
+            "access": str(meta.get("access") or "unknown"),
+            "topics": list(meta.get("topics") or []),
+            "excerpt": str(meta.get("excerpt") or ""),
+            "queued_on": today_str,
+            "promote": None,
+        }
+        added, msg = enqueue_item(queue, entry, queue_cap=profile.limits.queue_cap)
+        if added:
+            write_json_atomic(queue_path, queue)
+            if gh_client is not None:
+                gh_client.ensure_labels(["queued"])
+                gh_client.add_labels(issue_number, ["queued"])
+                gh_client.add_comment(issue_number, msg)
+                gh_client.close_issue(issue_number)
+            return CommentOutcome(action="queued", confirmation=msg)
         if gh_client is not None:
             gh_client.add_comment(issue_number, msg)
-        return CommentOutcome(action="command_stub", confirmation=msg)
+            if msg.startswith("Already in queue"):
+                gh_client.ensure_labels(["queued"])
+                gh_client.add_labels(issue_number, ["queued"])
+                gh_client.close_issue(issue_number)
+        return CommentOutcome(action="queue_refused", confirmation=msg)
 
     if shortcut == "skip":
         if issue_state != "open":

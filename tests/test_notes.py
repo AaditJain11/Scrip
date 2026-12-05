@@ -266,16 +266,7 @@ class TestNotes(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             gh = MagicMock()
-            for cmd in (
-                "later",
-                "/promote abc123 deep",
-                "/unqueue abc123",
-            ):
-                out_c = handle_issue_comment_event(
-                    _make_event(cmd), self.profile, repo_root=root, gh_client=gh, now=self.now
-                )
-                self.assertEqual(out_c.action, "command_stub")
-                self.assertEqual(out_c.confirmation, "That command is not available yet.")
+            # All B13.3 commands (later, /promote, /unqueue) are now live in F6b
             gh.close_issue.assert_not_called()
 
             # Unknown slash command gets valid-commands list
