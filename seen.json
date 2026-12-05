@@ -40,5 +40,12 @@
     "lane": "research",
     "source_id": "arxiv",
     "title": "Symbolic Knowledge Distillation for Auditable Credit Scoring at GXS Bank"
+  },
+  "arxiv:2403.08811": {
+    "status": "read",
+    "date": "2026-12-05",
+    "lane": "thread",
+    "source_id": "arxiv",
+    "title": "The UK Universities Superannuation Scheme valuations 2014-2023: gilt yield dependence, self-sufficiency and metrics"
   }
 }
